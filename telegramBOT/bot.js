@@ -1,18 +1,3 @@
-// ═══════════════════════════════════════════════════════════════════════════
-//  X-Miku · WhatsApp Session Manager — Telegram Bot (merged + fixed)
-//
-//  Combines NEW pairing architecture with OLD moderation / font / welcome /
-//  antilink / bot-management features. All known bugs patched:
-//    · Pairing lock is released on EVERY outcome
-//    · /d no longer double-replies on spawn errors
-//    · /reactp parses channel links safely
-//    · /start and private redirect fall back to text if video fails
-//    · Retry buttons use callback_data (not dead copy_text only)
-//    · Config sanity warnings at boot
-//    · runWithSock supports multi-statement snippets
-//    · pairCooldown key cannot be `undefined`
-// ═══════════════════════════════════════════════════════════════════════════
-
 import { spawn } from "child_process";
 import fs from "fs";
 import os from "os";
@@ -24,32 +9,17 @@ export default async function initializeTelegramBot(manager) {
   // ═══════════════════════════════════════════════════════════════════════════
   //  CONFIG
   // ═══════════════════════════════════════════════════════════════════════════
-  const BOT_TOKEN =
-    config.BOT_TOKEN ||
-    process.env.BOT_TOKEN_TELEGRAM ||
-    process.env.BOT_TOKEN ||
-    "";
-
-  const ALLOWED_GROUP_ID =
-    config.ALLOWED_GROUP_ID || process.env.TG_GROUP_ID || "";
-
-  const GROUP_INVITE_LINK =
-    config.GROUP_INVITE_LINK ||
-    process.env.TG_GROUP_LINK ||
-    "https://t.me/+xluScEeIZv05ZTk0";
-
-  const WA_CHANNEL_LINK =
-    config.WA_CHANNEL_LINK ||
-    process.env.WA_CHANNEL_LINK ||
-    "https://whatsapp.com/channel/0029VaoRxGmJpe8lgCqT1T2h";
-
+  const BOT_TOKEN = config.BOT_TOKEN;
+  const ALLOWED_GROUP_ID = config.ALLOWED_GROUP_ID;
+  const GROUP_INVITE_LINK = config.GROUP_INVITE_LINK;
+  const WA_CHANNEL_LINK = config.WA_CHANNEL_LINK;
   const PAIR_COOLDOWN_MS = Number(config.PAIR_COOLDOWN_MS) || 30_000;
-  const AUTO_DELETE_MS = 5 * 60 * 1000;
 
-  // Owner IDs — used to gate /s, /as, /d, /update, /reboot.
-  // If empty, those commands fall back to "group admin" (insecure — see warning).
+  // Optional: restrict dangerous commands (/s /as /d) to specific Telegram
+  // user IDs. In config.js:  OWNER_IDS: "123456789,987654321"  (or an array)
+  // If not set, any group admin can use them (old behaviour).
   const OWNER_IDS = []
-    .concat(config.OWNER_IDS ?? config.OWNER_TG_IDS ?? process.env.OWNER_TG_IDS ?? [])
+    .concat(config.OWNER_IDS ?? [])
     .flatMap((v) => String(v).split(","))
     .map((v) => v.trim())
     .filter(Boolean);
@@ -57,20 +27,6 @@ export default async function initializeTelegramBot(manager) {
   if (!BOT_TOKEN) {
     console.warn("❌ [bot.js] BOT_TOKEN not set — skipping Telegram bot.");
     return null;
-  }
-  if (!ALLOWED_GROUP_ID) {
-    console.warn("⚠️ [bot.js] ALLOWED_GROUP_ID not set — commands will not work in any group.");
-  }
-  if (!GROUP_INVITE_LINK) {
-    console.warn("⚠️ [bot.js] GROUP_INVITE_LINK not set — invite buttons will fail.");
-  }
-  if (!WA_CHANNEL_LINK) {
-    console.warn("⚠️ [bot.js] WA_CHANNEL_LINK not set — channel buttons will fail.");
-  }
-  if (!OWNER_IDS.length) {
-    console.warn(
-      "⚠️ [bot.js] OWNER_IDS not set — /s, /as, /d are available to ANY group admin (RCE risk).",
-    );
   }
 
   const RAILWAY_URL =
@@ -91,7 +47,7 @@ export default async function initializeTelegramBot(manager) {
     console.error("❗ [bot.js] Webhook error:", e?.message || e),
   );
 
-  // ── Bot identity ─────────────────────────────────────────────────────────
+  // Bot identity
   let botId = null;
   try {
     const me = await tbot.getMe();
@@ -105,123 +61,35 @@ export default async function initializeTelegramBot(manager) {
     console.warn("⚠️ [bot.js] getMe failed:", e?.message);
   }
 
-  // ═══════════════════════════════════════════════════════════════════════════
-  //  IN-MEMORY STATE
-  // ═══════════════════════════════════════════════════════════════════════════
+  // Per-user /pair cooldown (swept periodically so it never grows forever)
   const pairCooldown = new Map(); // userId → timestamp
-  const warnings = new Map(); // `${chatId}:${userId}` → count
-  const antilinkState = new Map(); // chatId → boolean
-  const welcomeState = new Map(); // chatId → boolean
-  const mutedUsers = new Map(); // `${chatId}:${userId}` → expireTs
-
   const cooldownSweepTimer = setInterval(() => {
     const now = Date.now();
     for (const [uid, ts] of pairCooldown) {
       if (now - ts > PAIR_COOLDOWN_MS) pairCooldown.delete(uid);
     }
-    for (const [key, until] of mutedUsers) {
-      if (now >= until) mutedUsers.delete(key);
-    }
   }, PAIR_COOLDOWN_MS * 2);
   cooldownSweepTimer.unref?.();
 
   // ═══════════════════════════════════════════════════════════════════════════
-  //  FONT SYSTEM (configurable via /setfont, persisted to .bot-font.json)
+  //  TEXT HELPERS
   // ═══════════════════════════════════════════════════════════════════════════
-  const FONT_CONFIG_PATH = path.join(process.cwd(), ".bot-font.json");
 
-  const FONT_STYLES = {
-    bold: { label: "Bold Sans", upper: 0x1d5a0, digits: 0x1d7ec },
-    italic: { label: "Italic Sans", upper: 0x1d608, digits: null },
-    bolditalic: { label: "Bold Italic", upper: 0x1d63c, digits: 0x1d7ec },
-    script: { label: "Script Bold", upper: 0x1d4d0, digits: null },
-    fraktur: { label: "Fraktur Bold", upper: 0x1d56c, digits: null },
-    double: {
-      label: "Double-Struck",
-      upper: 0x1d538,
-      digits: 0x1d7d8,
-      exceptions: {
-        C: 0x2102,
-        H: 0x210d,
-        N: 0x2115,
-        P: 0x2119,
-        Q: 0x211a,
-        R: 0x211d,
-        Z: 0x2124,
-      },
-    },
-    mono: { label: "Monospace", upper: 0x1d670, digits: 0x1d7f6 },
-    full: { label: "Fullwidth", upper: 0xff21, digits: 0xff10 },
-    circled: {
-      label: "Circled",
-      upper: 0x24b6,
-      digits: 0x2460,
-      digitsZero: 0x24ea,
-    },
-    negative: { label: "Negative", upper: 0x1f170, digits: null },
-  };
+  const LINE = "━━━━━━━━━━━━━━━━━━";
 
-  const FONT_NAMES = Object.keys(FONT_STYLES);
-  let currentFontName = "bold";
+  const esc = (s = "") =>
+    String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-  (async () => {
-    try {
-      const raw = await fs.promises.readFile(FONT_CONFIG_PATH, "utf8");
-      const parsed = JSON.parse(raw);
-      if (parsed?.font && FONT_STYLES[parsed.font]) {
-        currentFontName = parsed.font;
-        console.log(`[bot.js] 🎨 Font loaded: ${currentFontName}`);
-      }
-    } catch {}
-  })();
-
-  async function persistFont(name) {
-    try {
-      await fs.promises.writeFile(
-        FONT_CONFIG_PATH,
-        JSON.stringify({ font: name }, null, 2),
-        "utf8",
-      );
-    } catch (e) {
-      console.warn("[bot.js] Failed to persist font:", e?.message);
-    }
-  }
-
-  // ── F: configurable font (uppercases like the OLD bot) ────────────────────
-  const F = (text = "") => {
-    const cfg = FONT_STYLES[currentFontName] || FONT_STYLES.bold;
-    const source = String(text).toUpperCase();
-    let out = "";
-    for (const ch of source) {
+  // Sans-serif bold font (𝖧𝖾𝗅𝗅𝗈) — body labels
+  const F = (text = "") =>
+    String(text).replace(/[A-Za-z]/g, (ch) => {
       const c = ch.charCodeAt(0);
-      if (c >= 65 && c <= 90) {
-        if (cfg.exceptions?.[ch] != null) {
-          out += String.fromCodePoint(cfg.exceptions[ch]);
-        } else if (cfg.upper) {
-          out += String.fromCodePoint(cfg.upper + (c - 65));
-        } else {
-          out += ch;
-        }
-        continue;
-      }
-      if (c >= 48 && c <= 57) {
-        if (cfg.digitsZero != null && c === 48) {
-          out += String.fromCodePoint(cfg.digitsZero);
-        } else if (cfg.digits != null && cfg.digits !== 0x2460) {
-          out += String.fromCodePoint(cfg.digits + (c - 48));
-        } else if (cfg.digits === 0x2460 && c >= 49 && c <= 57) {
-          out += String.fromCodePoint(0x2460 + (c - 49));
-        } else {
-          out += ch;
-        }
-        continue;
-      }
-      out += ch;
-    }
-    return out;
-  };
+      return c <= 90
+        ? String.fromCodePoint(0x1d5a0 + (c - 65))
+        : String.fromCodePoint(0x1d5ba + (c - 97));
+    });
 
-  // ── M: fixed monospace, mixed case (for card headings) ────────────────────
+  // Monospace font (𝙷𝚎𝚕𝚕𝚘) — headings of the pairing flow
   const M = (text = "") =>
     String(text).replace(/[A-Za-z]/g, (ch) => {
       const c = ch.charCodeAt(0);
@@ -230,47 +98,21 @@ export default async function initializeTelegramBot(manager) {
         : String.fromCodePoint(0x1d68a + (c - 97));
     });
 
-  // ═══════════════════════════════════════════════════════════════════════════
-  //  EMOJI MAP + RANDOM POOL
-  // ═══════════════════════════════════════════════════════════════════════════
+  // Plain emoji map (replaces the old Telegram custom emojis)
   const EMOJI = {
     pairReady: "🔑", number: "📱", country: "🌍", code: "🔐",
     settings: "⚙️", link: "🔗", keyboard: "⌨️", timer: "⏳",
     connected: "🎉", ok: "✅", fail: "❌", timeout: "⏰",
     retry: "🔁", phone: "📞", globe: "🌐", sparkle: "✨",
     clock: "⏱", memory: "💾", plug: "🔌", health: "🩺", node: "🧩",
-    warning: "⚠️", muted: "🔇", ban: "🚫", kick: "👢",
-    promote: "⬆️", demote: "⬇️", shield: "🛡️", wrench: "🔧",
-    restart: "🔄", update: "📦", reboot: "🔃", font: "🎨",
-    welcome: "👋", goodbye: "👋", party: "🎉", arrow: "➥",
   };
   const E = (key) => EMOJI[key] || "▪️";
 
-  const EMOJI_POOL = [
-    "🔥","⚡","💫","✨","⭐","🌟","💥","🎯","🎨","🚀","🍓",
-    "💎","🌈","🍉","🎀","🦋","🌸","💐","🎭","🎪","🎬","🔖",
-    "🌙","☄️","🪐","🌠","🍭","🍬","🎁","🎉","🎊","🥇","🎐",
-    "🦄","🐉","🦅","💠","🌀","♻️","💖","💝","🧿","🔮","🛴",
-    "🍀","🌺","🌻","🌼","🌷","🕷️","👑","⛈️","🎧","🧸",
-    "⚽","🏀","🎮","🎲","🧩","🪄","🔱","⚜️","🕸️","🍫",
-    "📌","📍","🎈","🎂","🍕","🍔","🍟","🌮","🍿","🧁",
-    "🕹️","🎰","🎳","🌊","⛰️","🏔️","🗻","🌋","🏆","🎖️","🧃",
-  ];
-  const pickRandomEmoji = () =>
-    EMOJI_POOL[Math.floor(Math.random() * EMOJI_POOL.length)];
-
-  // ═══════════════════════════════════════════════════════════════════════════
-  //  TEXT HELPERS
-  // ═══════════════════════════════════════════════════════════════════════════
-  const LINE = "━━━━━━━━━━━━━━━━━━";
-
-  const esc = (s = "") =>
-    String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-
+  // ╭━━〔 TITLE 〕━━⬣  card
   const card = (title, rows = []) =>
     [
       `╭━━〔 <b>${title}</b> 〕━━⬣`,
-      ...rows.filter((r) => r != null).map((r) => `┃ ${r}`),
+      ...rows.filter((r) => r !== null && r !== undefined).map((r) => `┃ ${r}`),
       `╰${LINE}⬣`,
     ].join("\n");
 
@@ -281,18 +123,22 @@ export default async function initializeTelegramBot(manager) {
           .map((c) => String.fromCodePoint(0x1f1e6 + c.charCodeAt(0) - 65))
           .join("");
 
+  // Any shape of phone number → digits only
   const normalizePhoneNumber = (raw) => String(raw || "").replace(/\D/g, "");
   const isValidPhone = (d) => /^[1-9][0-9]{6,14}$/.test(d);
 
+  // Temp session id for a fresh pairing attempt: `${phone}_${6 digits}`
   const makeTempSessionId = (phone) =>
     `${phone}_${Math.floor(100000 + Math.random() * 900000)}`;
 
+  // `${phone}_${random}` → phone (legacy sids without a suffix pass through)
   const phoneFromSid = (sid) => {
     const s = String(sid || "");
     const i = s.lastIndexOf("_");
     return i > 0 ? s.slice(0, i) : s;
   };
 
+  // Pair code → XXXX-XXXX
   const fmtCode = (raw) => {
     const s = String(raw || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
     return s.length === 8
@@ -308,11 +154,11 @@ export default async function initializeTelegramBot(manager) {
   // ═══════════════════════════════════════════════════════════════════════════
   //  CHAT / PERMISSION HELPERS
   // ═══════════════════════════════════════════════════════════════════════════
+
   const isPrivate = (msg) => msg?.chat?.type === "private";
 
   const isAllowedGroup = (msg) => {
     if (!msg?.chat || msg.chat.type === "private") return false;
-    if (!ALLOWED_GROUP_ID) return false;
     return String(msg.chat.id) === String(ALLOWED_GROUP_ID);
   };
 
@@ -335,66 +181,16 @@ export default async function initializeTelegramBot(manager) {
     }
   }
 
-  // Strict owner — only returns true for users in OWNER_IDS.
-  // If OWNER_IDS is empty, falls back to admin (backwards-compat for /s /as /d).
+  // Owner check for dangerous commands (falls back to admin if OWNER_IDS empty)
   async function isOwner(msg) {
-    if (!msg?.from) return false;
     if (!OWNER_IDS.length) return isAdmin(msg);
-    return OWNER_IDS.includes(String(msg.from.id));
+    return OWNER_IDS.includes(String(msg.from?.id));
   }
-
-  // DM → owner only, group → admin (matches OLD /update & /reboot behaviour)
-  async function isAdminOrOwner(msg) {
-    if (isPrivate(msg)) {
-      if (!OWNER_IDS.length) return false;
-      return !!msg?.from && OWNER_IDS.includes(String(msg.from.id));
-    }
-    return isAdmin(msg);
-  }
-
-  async function canRestrict(chatId) {
-    try {
-      const me = await tbot.getChatMember(chatId, botId);
-      return (
-        me?.status === "administrator" && me?.can_restrict_members !== false
-      );
-    } catch {
-      return false;
-    }
-  }
-
-  function resolveTarget(msg) {
-    if (msg.reply_to_message?.from) {
-      const u = msg.reply_to_message.from;
-      return {
-        id: u.id,
-        name: u.first_name + (u.last_name ? " " + u.last_name : ""),
-        username: u.username,
-      };
-    }
-    for (const e of msg.entities || []) {
-      if (e.type === "text_mention" && e.user) {
-        const u = e.user;
-        return {
-          id: u.id,
-          name: u.first_name + (u.last_name ? " " + u.last_name : ""),
-          username: u.username,
-        };
-      }
-    }
-    const m = (msg.text || "").match(/@([A-Za-z0-9_]+)/);
-    if (m) return { id: null, username: m[1], name: "@" + m[1] };
-    return null;
-  }
-
-  const ADMIN_ONLY_MSG = () =>
-    `🚫 <b>${F("Admins Only")}</b>\n\n${F("This command is restricted to group admins.")}`;
-  const OWNER_ONLY_MSG = () =>
-    `🚫 <b>${F("Owner Only")}</b>\n\n${F("This command is restricted to the bot owner.")}`;
 
   // ═══════════════════════════════════════════════════════════════════════════
   //  SEND HELPERS
   // ═══════════════════════════════════════════════════════════════════════════
+
   async function safeReply(chatId, text, opts = {}) {
     try {
       return await tbot.sendMessage(chatId, text, {
@@ -421,22 +217,18 @@ export default async function initializeTelegramBot(manager) {
   }
 
   const safeDelete = (chatId, msgId) =>
-    msgId
-      ? tbot.deleteMessage(chatId, msgId).catch(() => {})
-      : Promise.resolve();
+    msgId ? tbot.deleteMessage(chatId, msgId).catch(() => {}) : Promise.resolve();
 
   async function sendMedia(method, chatId, media, options = {}) {
     try {
-      return await tbot[method](chatId, media, {
-        parse_mode: "HTML",
-        ...options,
-      });
+      return await tbot[method](chatId, media, { parse_mode: "HTML", ...options });
     } catch (error) {
       console.error(`[bot.js] ${method} failed:`, error?.message || error);
       return null;
     }
   }
 
+  // Sends text as a temp file (for long outputs), then deletes the file
   async function sendAsFile(chatId, fileName, content, options = {}) {
     const tmpPath = path.join(os.tmpdir(), `${Date.now()}_${fileName}`);
     try {
@@ -450,6 +242,8 @@ export default async function initializeTelegramBot(manager) {
   // ═══════════════════════════════════════════════════════════════════════════
   //  COUNTRY DETECTION
   // ═══════════════════════════════════════════════════════════════════════════
+
+  // [calling code, ISO, name]
   const COUNTRIES = [
     [1, "US", "United States/Canada"], [7, "RU", "Russia/Kazakhstan"],
     [20, "EG", "Egypt"], [27, "ZA", "South Africa"], [30, "GR", "Greece"],
@@ -492,6 +286,7 @@ export default async function initializeTelegramBot(manager) {
     [1876, "JM", "Jamaica"],
   ]
     .map(([callingCode, iso, name]) => ({ callingCode, iso, name }))
+    // longest calling code first so +1876 wins over +1
     .sort(
       (a, b) =>
         String(b.callingCode).length - String(a.callingCode).length ||
@@ -507,6 +302,7 @@ export default async function initializeTelegramBot(manager) {
   // ═══════════════════════════════════════════════════════════════════════════
   //  MESSAGE BUILDERS
   // ═══════════════════════════════════════════════════════════════════════════
+
   const groupChannelKeyboard = () => ({
     inline_keyboard: [
       [
@@ -516,7 +312,7 @@ export default async function initializeTelegramBot(manager) {
     ],
   });
 
-  function buildPairSuccessMessage(rawArg, rawCode, countryInfo, digits) {
+  function buildPairSuccessMessage(rawArg, rawCode, countryInfo) {
     const code = fmtCode(rawCode);
     const country = countryInfo
       ? `${isoToFlag(countryInfo.iso)} <b>${esc(countryInfo.name)}</b> (+${countryInfo.callingCode})`
@@ -541,70 +337,44 @@ export default async function initializeTelegramBot(manager) {
 
     const reply_markup = {
       inline_keyboard: [
-        [{ text: code, copy_text: { text: code } }],
+        [{ text: code, copy_text: { text: code } }], // tap to copy
         [{ text: "Open WhatsApp channel", url: WA_CHANNEL_LINK }],
-        [{ text: "🔁 Pair another account", callback_data: "pair_help" }],
+        [{ text: "Pair another account", callback_data: "pair_help" }],
       ],
     };
     return { text, reply_markup };
   }
 
-  const buildHelpMessage = (isAdminUser = false) => {
-    const lines = [
+  const buildHelpMessage = () =>
+    [
       `${E("sparkle")} <b>${F("X-Miku · WhatsApp Session Manager")}</b>`,
       ``,
       card(`📲 ${F("Pairing")}`, [
         `<code>/pair +91XXXXXXXXXX</code>  ${F("Create a link code")}`,
         `<code>/ping</code>  ${F("Check response time")}`,
       ]),
-    ];
-
-    if (isAdminUser) {
-      lines.push(
-        ``,
-        card(`🧰 ${F("Session tools")}`, [
-          `<code>/sessions</code>  ${F("Connected accounts")}`,
-          `<code>/status</code>  ${F("Bot health and uptime")}`,
-          `<code>/health</code>  ${F("Runtime metrics")}`,
-          `<code>/id</code>  ${F("Chat and user IDs")}`,
-          `<code>/restart NUMBER</code>  ${F("Reconnect an account")}`,
-          `<code>/stop NUMBER</code>  ${F("Pause an account")}`,
-          `<code>/logout NUMBER</code>  ${F("Remove an account")}`,
-          `<code>/reactp LINK [EMOJI]</code>  ${F("React to a channel post")}`,
-        ]),
-        ``,
-        card(`⚡ ${F("Power tools")}`, [
-          `<code>/s NUMBER CODE</code>  ${F("Socket query")}`,
-          `<code>/as CODE</code>  ${F("Run on all sessions")}`,
-          `<code>/d COMMAND</code>  ${F("Server command")}`,
-          `<code>/setfont [name]</code>  ${F("Change bot font")}`,
-          `<code>/update</code>  ${F("Git pull + restart")}`,
-          `<code>/reboot</code>  ${F("Restart bot only")}`,
-        ]),
-        ``,
-        card(`🛡️ ${F("Moderation")}`, [
-          `<code>/mute 10m</code>  ${F("Reply to mute")}`,
-          `<code>/unmute</code> · <code>/kick</code> · <code>/ban</code> · <code>/unban</code>  ${F("(reply)")}`,
-          `<code>/warn [reason]</code> · <code>/warnings</code> · <code>/resetwarn</code>`,
-          `<code>/promote</code> · <code>/demote</code>  ${F("(reply)")}`,
-          `<code>/antilink on|off</code>  ${F("Auto-delete links")}`,
-          `<code>/welcome on|off</code>  ${F("Greet new members")}`,
-        ]),
-      );
-    }
-
-    lines.push(
+      ``,
+      card(`🧰 ${F("Admin tools")}`, [
+        `<code>/sessions</code>  ${F("Connected accounts")}`,
+        `<code>/status</code>  ${F("Bot health and uptime")}`,
+        `<code>/restart NUMBER</code>  ${F("Reconnect an account")}`,
+        `<code>/stop NUMBER</code>  ${F("Pause an account")}`,
+        `<code>/logout NUMBER</code>  ${F("Remove an account")}`,
+        `<code>/reactp LINK [EMOJI]</code>  ${F("React to a channel post")}`,
+        `<code>/s NUMBER CODE</code>  ${F("Socket query")}`,
+        `<code>/as CODE</code>  ${F("Run on all sessions")}`,
+        `<code>/d COMMAND</code>  ${F("Server command")}`,
+      ]),
       ``,
       card(`💡 ${F("More")}`, [
         `<code>/about</code>  ${F("About this bot")}`,
+        `<code>/health</code>  ${F("Runtime metrics")}`,
+        `<code>/id</code>  ${F("Chat and user IDs")}`,
         `<code>/help</code> · <code>/commands</code>  ${F("This menu")}`,
       ]),
       ``,
       `<i>${F("Use the full international number, including the country code.")}</i>`,
-    );
-
-    return lines.join("\n");
-  };
+    ].join("\n");
 
   const buildHelpKeyboard = () => ({
     inline_keyboard: [
@@ -614,14 +384,17 @@ export default async function initializeTelegramBot(manager) {
   });
 
   // ═══════════════════════════════════════════════════════════════════════════
-  //  PAIRING CORE (with lock release on ALL outcomes)
+  //  PAIRING CORE (shared by /pair and the callback button)
+  //
+  //  Only a genuinely CONNECTED session blocks a new pairing. Any stale or
+  //  half-finished leftover for the same number is wiped automatically, so
+  //  nobody needs to /logout by hand before pairing again.
   // ═══════════════════════════════════════════════════════════════════════════
+
   async function cleanupStaleSession(sid) {
     const entry = manager.sessions.get(sid);
     if (!entry) return;
-    const stuck = ["starting", "reconnecting", "connecting"].includes(
-      entry.status,
-    );
+    const stuck = ["starting", "reconnecting", "connecting"].includes(entry.status);
     const dead = entry.sock && manager.isRunning?.(sid) === false;
     if (stuck || dead) await manager.stop(sid).catch(() => {});
   }
@@ -646,7 +419,7 @@ export default async function initializeTelegramBot(manager) {
       );
     }
 
-    // Already connected?
+    // already connected?
     let connectedSid;
     try {
       connectedSid = await manager.findConnectedSessionIdByPhone(digits);
@@ -669,7 +442,7 @@ export default async function initializeTelegramBot(manager) {
       );
     }
 
-    // Wipe stale leftovers for this phone
+    // wipe stale leftovers for this phone
     try {
       await manager.cleanupPhoneSessions(digits);
     } catch (error) {
@@ -692,17 +465,14 @@ export default async function initializeTelegramBot(manager) {
       ].join("\n"),
     );
 
-    // Request the code
+    // request the code from the manager (wa-multi-session / Baileys)
     let rawCode = null;
     try {
       await cleanupStaleSession(sid);
-      rawCode = await manager.requestPairingCode(sid, digits, {
-        timeoutMs: 30_000,
-      });
+      rawCode = await manager.requestPairingCode(sid, digits, { timeoutMs: 30_000 });
     } catch (err) {
       await safeDelete(chatId, loadingMsg?.message_id);
-      manager.logout(sid).catch(() => {});
-      manager.releasePhonePairing(sid);
+      manager.logout(sid).catch(() => {}); // wipe partial creds
       return reply(
         [
           card(`✘ ${M("Pairing Not Successful")}`, [
@@ -715,12 +485,7 @@ export default async function initializeTelegramBot(manager) {
         {
           reply_markup: {
             inline_keyboard: [
-              [
-                {
-                  text: `🔁 Retry /pair +${digits}`,
-                  callback_data: `repairr:${digits}`,
-                },
-              ],
+              [{ text: `/pair +${digits}`, copy_text: { text: `/pair +${digits}` } }],
             ],
           },
         },
@@ -732,17 +497,10 @@ export default async function initializeTelegramBot(manager) {
     if (!rawCode) {
       manager.releasePhonePairing(sid);
       manager.logout(sid).catch(() => {});
-      return reply(
-        `${E("fail")} ${F("No pair code returned — please try again.")}`,
-      );
+      return reply(`${E("fail")} ${F("No pair code returned — please try again.")}`);
     }
 
-    const { text, reply_markup } = buildPairSuccessMessage(
-      rawArg,
-      rawCode,
-      countryInfo,
-      digits,
-    );
+    const { text, reply_markup } = buildPairSuccessMessage(rawArg, rawCode, countryInfo);
     const pairMsg = await reply(text, {
       reply_markup,
       disable_web_page_preview: true,
@@ -754,7 +512,7 @@ export default async function initializeTelegramBot(manager) {
       return pairMsg;
     }
 
-    // ── watch outcome in background ───────────────────────────────────────
+    // ── watch the outcome in the background (never blocks the reply) ──
     const msgId = pairMsg.message_id;
     const displayNum = `+${digits}`;
 
@@ -784,72 +542,47 @@ export default async function initializeTelegramBot(manager) {
     manager
       .awaitPairingOutcome(sid, { timeoutMs: 180_000 })
       .then(async ({ success }) => {
-        try {
-          if (success) {
-            await safeEdit(chatId, msgId, connectedText, {
-              reply_markup: {
-                inline_keyboard: [[{ text: "WA Channel", url: WA_CHANNEL_LINK }]],
-              },
-              disable_web_page_preview: true,
-            });
-            console.log(`[bot.js] ❤️‍🩹 Pair watcher: ${sid} connected`);
-          } else {
-            await safeEdit(chatId, msgId, failedText, {
-              reply_markup: {
-                inline_keyboard: [
-                  [
-                    {
-                      text: `🔁 Retry /pair ${displayNum}`,
-                      callback_data: `repairr:${digits}`,
-                    },
-                  ],
-                  [{ text: "WA Channel", url: WA_CHANNEL_LINK }],
-                ],
-              },
-              disable_web_page_preview: true,
-            });
-            console.log(`[bot.js] 😴 Pair watcher: ${sid} did not complete`);
-          }
-        } finally {
-          // ✅ CRITICAL — always free the phone, otherwise it stays locked forever
-          manager.releasePhonePairing(sid);
-          if (!success) manager.logout(sid).catch(() => {});
+        if (success) {
+          await safeEdit(chatId, msgId, connectedText, {
+            reply_markup: { inline_keyboard: [[{ text: "WA Channel", url: WA_CHANNEL_LINK }]] },
+            disable_web_page_preview: true,
+          });
+          console.log(`[bot.js] ❤️‍🩹 Pair watcher: ${sid} connected`);
+        } else {
+          await safeEdit(chatId, msgId, failedText, {
+            reply_markup: {
+              inline_keyboard: [
+                [{ text: `/pair ${displayNum}`, copy_text: { text: `/pair ${displayNum}` } }],
+                [{ text: "WA Channel", url: WA_CHANNEL_LINK }],
+              ],
+            },
+            disable_web_page_preview: true,
+          });
+          console.log(`[bot.js] 😴 Pair watcher: ${sid} did not complete`);
         }
       })
-      .catch((e) => {
-        manager.releasePhonePairing(sid);
-        manager.logout(sid).catch(() => {});
-        console.error(
-          `[bot.js] awaitPairingOutcome error for ${sid}:`,
-          e?.message || e,
-        );
-      });
+      .catch((e) =>
+        console.error(`[bot.js] awaitPairingOutcome error for ${sid}:`, e?.message || e),
+      );
 
     return pairMsg;
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
-  //  CODE-EXECUTION HELPERS
+  //  CODE-EXECUTION HELPERS (/s and /as)
   // ═══════════════════════════════════════════════════════════════════════════
+
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 
+  // runs `code` with `sock` in scope; rejects after `ms`, timer always cleared
   async function runWithSock(sock, code, ms = 30_000) {
-    const trimmed = code.trim();
-    const isExpression =
-      !/;/.test(trimmed) &&
-      !/\breturn\b/.test(trimmed) &&
-      !/^(const|let|var|if|for|while|switch|try)\b/.test(trimmed);
-    const body = isExpression ? `return await (${trimmed})` : trimmed;
-    const fn = new AsyncFunction("sock", body);
+    const fn = new AsyncFunction("sock", `return await (${code})`);
     let timer;
     try {
       return await Promise.race([
         fn(sock),
         new Promise((_, reject) => {
-          timer = setTimeout(
-            () => reject(new Error(`Execution timed out (${ms / 1000}s)`)),
-            ms,
-          );
+          timer = setTimeout(() => reject(new Error(`Execution timed out (${ms / 1000}s)`)), ms);
         }),
       ]);
     } finally {
@@ -859,168 +592,116 @@ export default async function initializeTelegramBot(manager) {
 
   function describeResult(result) {
     if (result === undefined || result === null)
-      return {
-        str: String(result),
-        summary: `<i>${result === null ? "null" : "undefined"}</i>`,
-      };
-    if (Buffer.isBuffer(result))
-      return {
-        str: `<Buffer ${result.byteLength} bytes>`,
-        summary: `📦 Buffer — ${result.byteLength} bytes`,
-      };
+      return { str: String(result), summary: `<i>${result === null ? "null" : "undefined"}</i>` };
+    if (Buffer.isBuffer(result) || result instanceof Uint8Array)
+      return { str: `<Buffer ${result.byteLength} bytes>`, summary: `📦 Buffer — ${result.byteLength} bytes` };
 
     let str;
     try {
-      str =
-        typeof result === "object"
-          ? JSON.stringify(result, null, 2)
-          : String(result);
+      str = typeof result === "object" ? JSON.stringify(result, null, 2) : String(result);
     } catch {
       str = String(result);
     }
-    if (Array.isArray(result))
-      return { str, summary: `📋 Array — ${result.length} items` };
+    if (Array.isArray(result)) return { str, summary: `📋 Array — ${result.length} items` };
     if (typeof result === "object")
       return { str, summary: `🗂 Object — ${Object.keys(result).length} keys` };
     return { str, summary: typeof result };
   }
 
   const errorHint = (msg = "") =>
-    msg.includes("timed out")
-      ? `⏰ ${F("Try a lighter query.")}`
-      : msg.includes("not a function")
-        ? `💡 ${F("Check the method name.")}`
-        : msg.includes("Cannot read")
-          ? `💡 ${F("A property may be undefined.")}`
-          : msg.includes("Unexpected token")
-            ? `💡 ${F("Check for syntax errors.")}`
-            : "";
+    msg.includes("timed out") ? `⏰ ${F("Try a lighter query.")}`
+    : msg.includes("not a function") ? `💡 ${F("Check the method name.")}`
+    : msg.includes("Cannot read") ? `💡 ${F("A property may be undefined.")}`
+    : msg.includes("Unexpected token") ? `💡 ${F("Remove semicolons (;) from the code.")}`
+    : "";
 
   const sockUserName = (sock, fallback) =>
     sock?.user?.name || sock?.user?.id?.split(":")?.[0] || fallback;
 
   // ═══════════════════════════════════════════════════════════════════════════
-  //  PRIVATE REDIRECT (with text fallback)
+  //  PRIVATE REDIRECT
   // ═══════════════════════════════════════════════════════════════════════════
-  const redirectToGroup = async (chatId, replyToId) => {
-    const fallbackText = [
-      `<b>🙂 ${M("Welcome to X-MIKU ♡ WA Mini Bot.")}</b>`,
-      ``,
-      `<b>⭐️ ${M("Pair your WA number — first join our group.")}</b>`,
-      ``,
-      `<b>${M("Then use the command below with your number:")} 🫠</b>`,
-      ``,
-      `<b>🇸🇻 ${M("Example:")} /pair +917002826276</b>`,
-      ``,
-      `<b>${M("Make sure to include the country code.")} 💋</b>`,
-    ].join("\n");
 
-    const reply_markup = {
-      inline_keyboard: [
-        [{ text: "ᝰ Join Official Group", url: GROUP_INVITE_LINK }],
-      ],
-    };
-
-    const sent = await sendMedia(
-      "sendVideo",
-      chatId,
-      "https://files.catbox.moe/pohkxl.mp4",
-      {
-        caption: fallbackText,
-        reply_to_message_id: replyToId,
-        reply_markup,
+  const redirectToGroup = (chatId, replyToId) =>
+    sendMedia("sendVideo", chatId, "https://files.catbox.moe/pohkxl.mp4", {
+      caption: [
+        `<b>🙂 ${M("Welcome to X-MIKU ♡ WA Mini Bot.")}</b>`,
+        ``,
+        `<b>⭐️ ${M("Pair your WA number — first join our group.")}</b>`,
+        ``,
+        `<b>${M("Then use the command below with your number:")} 🫠</b>`,
+        ``,
+        `<b>🇸🇻 ${M("Example:")} /pair +917002826276</b>`,
+        ``,
+        `<b>${M("Make sure to include the country code.")} 💋</b>`,
+      ].join("\n"),
+      reply_to_message_id: replyToId,
+      reply_markup: {
+        inline_keyboard: [[{ text: "ᝰ Join Official Group", url: GROUP_INVITE_LINK }]],
       },
-    );
-
-    if (!sent) {
-      await safeReply(chatId, fallbackText, {
-        reply_to_message_id: replyToId,
-        reply_markup,
-      });
-    }
-    return sent;
-  };
+    });
 
   // ═══════════════════════════════════════════════════════════════════════════
   //  COMMANDS
+  //
+  //  scope:  "group"    → only the allowed group
+  //          "both"     → allowed group or private chat
+  //          "redirect" → allowed group; private chats get the welcome video
+  //  admin:  group admins only          owner: OWNER_IDS (or admins if unset)
   // ═══════════════════════════════════════════════════════════════════════════
 
   const phoneArg = (args) => normalizePhoneNumber(args);
 
+  // shared body of /stop /logout /restart
   async function sessionAction({ reply, args, usage, run }) {
     const phone = phoneArg(args);
     if (!phone) return reply(`❓ ${F("Usage:")} <code>${usage}</code>`);
     const sid = await manager.findSessionIdByPhone(phone);
     if (!sid)
-      return reply(
-        `${E("fail")} ${F("No paired session found for")} <code>${esc(phone)}</code>`,
-      );
+      return reply(`${E("fail")} ${F("No paired session found for")} <code>${esc(phone)}</code>`);
     try {
       return await run(sid, phone);
     } catch (e) {
-      return reply(
-        `${E("fail")} ${F("Action failed:")} <i>${esc(e?.message)}</i>`,
-      );
+      return reply(`${E("fail")} ${F("Action failed:")} <i>${esc(e?.message)}</i>`);
     }
   }
 
   const COMMANDS = {
-    // ── /start ────────────────────────────────────────────────────────────
+    // ── /start ────────────────────────────────────────────────────────────────
     start: {
       scope: "redirect",
-      run: async ({ chatId, replyId }) => {
-        const body = [
-          `<b>𖠌 ${M("X-MIKU Free WhatsApp Mini Bot")}</b>`,
-          ``,
-          card(M("GET STARTED"), [
-            `<b>➥ ${M("Pair your WA number:")}</b>`,
-            `<b>✆ ${M("Example:")}</b> /pair +917002826276`,
-            `<b>ヅ ${M("Need help with pairing?")}</b> /help`,
-          ]),
-          ``,
-          card(`♕ ${M("Developers")}`, [
-            `${M("Sumon")} — @nightx_rebel`,
-            `${M("Bittu")} — @bittu_1m`,
-          ]),
-          ``,
-          `<b>${M("Made with love by X-MIKU")} ♡</b>`,
-        ].join("\n");
-
-        const reply_markup = {
-          inline_keyboard: [
-            [{ text: "Open help", callback_data: "help" }],
-            ...groupChannelKeyboard().inline_keyboard,
-          ],
-        };
-
-        const sent = await sendMedia(
-          "sendVideo",
-          chatId,
-          "https://files.catbox.moe/dh9yey.mp4",
-          { caption: body, reply_to_message_id: replyId, reply_markup },
-        );
-        if (!sent) {
-          await safeReply(chatId, body, {
-            reply_to_message_id: replyId,
-            reply_markup,
-          });
-        }
-        return sent;
-      },
+      run: ({ chatId, replyId }) =>
+        sendMedia("sendVideo", chatId, "https://files.catbox.moe/dh9yey.mp4", {
+          caption: [
+            `<b>𖠌 ${M("X-MIKU Free WhatsApp Mini Bot")}</b>`,
+            ``,
+            card(M("GET STARTED"), [
+              `<b>➥ ${M("Pair your WA number:")}</b>`,
+              `<b>✆ ${M("Example:")}</b> /pair +917002826276`,
+              `<b>ヅ ${M("Need help with pairing?")}</b> /help`,
+            ]),
+            ``,
+            card(`♕ ${M("Developers")}`, [`${M("Sumon")} — @nightx_rebel`, `${M("Bittu")} — @bittu_1m`]),
+            ``,
+            `<b>${M("Made with love by X-MIKU")} ♡</b>`,
+          ].join("\n"),
+          reply_to_message_id: replyId,
+          reply_markup: {
+            inline_keyboard: [
+              [{ text: "Open help", callback_data: "help" }],
+              ...groupChannelKeyboard().inline_keyboard,
+            ],
+          },
+        }),
     },
 
-    // ── /help /commands ──────────────────────────────────────────────────
+    // ── /help /commands ───────────────────────────────────────────────────────
     help: {
       scope: "redirect",
-      run: async ({ msg, reply }) => {
-        const admin = !isPrivate(msg) ? await isAdmin(msg) : false;
-        return reply(buildHelpMessage(admin), {
-          reply_markup: buildHelpKeyboard(),
-        });
-      },
+      run: ({ reply }) => reply(buildHelpMessage(), { reply_markup: buildHelpKeyboard() }),
     },
 
-    // ── /about ────────────────────────────────────────────────────────────
+    // ── /about ────────────────────────────────────────────────────────────────
     about: {
       scope: "both",
       run: ({ reply }) =>
@@ -1039,22 +720,18 @@ export default async function initializeTelegramBot(manager) {
         ),
     },
 
-    // ── /ping ─────────────────────────────────────────────────────────────
+    // ── /ping ─────────────────────────────────────────────────────────────────
     ping: {
       scope: "redirect",
-      run: async ({ chatId, reply }) => {
+      run: async ({ chatId, replyId, reply }) => {
         const start = Date.now();
         const m = await reply("🏓 Pong!");
         if (!m?.message_id) return m;
-        return safeEdit(
-          chatId,
-          m.message_id,
-          `🏓 <b>Pong!</b>\n⚡ <b>${Date.now() - start}ms</b>`,
-        );
+        return safeEdit(chatId, m.message_id, `🏓 <b>Pong!</b>\n⚡ <b>${Date.now() - start}ms</b>`);
       },
     },
 
-    // ── /pair ─────────────────────────────────────────────────────────────
+    // ── /pair ─────────────────────────────────────────────────────────────────
     pair: {
       scope: "redirect",
       run: async ({ msg, args, chatId, replyId, reply }) => {
@@ -1078,10 +755,8 @@ export default async function initializeTelegramBot(manager) {
           );
         }
 
-        // Cooldown key cannot be undefined
-        const userId = msg.from?.id ?? msg.sender_chat?.id ?? `chat:${chatId}`;
-        const remaining =
-          PAIR_COOLDOWN_MS - (Date.now() - (pairCooldown.get(userId) || 0));
+        const userId = msg.from?.id || msg.sender_chat?.id;
+        const remaining = PAIR_COOLDOWN_MS - (Date.now() - (pairCooldown.get(userId) || 0));
         if (remaining > 0) {
           return reply(
             `<b>❆ ${M(`Please wait ${Math.ceil(remaining / 1000)}s before requesting another code.`)}</b>`,
@@ -1093,7 +768,7 @@ export default async function initializeTelegramBot(manager) {
       },
     },
 
-    // ── /sessions ─────────────────────────────────────────────────────────
+    // ── /sessions ─────────────────────────────────────────────────────────────
     sessions: {
       scope: "group",
       admin: true,
@@ -1124,7 +799,7 @@ export default async function initializeTelegramBot(manager) {
       },
     },
 
-    // ── /status ───────────────────────────────────────────────────────────
+    // ── /status ───────────────────────────────────────────────────────────────
     status: {
       scope: "group",
       admin: true,
@@ -1143,7 +818,7 @@ export default async function initializeTelegramBot(manager) {
       },
     },
 
-    // ── /health ───────────────────────────────────────────────────────────
+    // ── /health ───────────────────────────────────────────────────────────────
     health: {
       scope: "group",
       admin: true,
@@ -1164,7 +839,7 @@ export default async function initializeTelegramBot(manager) {
       },
     },
 
-    // ── /id ───────────────────────────────────────────────────────────────
+    // ── /id ───────────────────────────────────────────────────────────────────
     id: {
       scope: "group",
       admin: true,
@@ -1177,7 +852,7 @@ export default async function initializeTelegramBot(manager) {
         ),
     },
 
-    // ── /stop ─────────────────────────────────────────────────────────────
+    // ── /stop ─────────────────────────────────────────────────────────────────
     stop: {
       scope: "group",
       admin: true,
@@ -1194,7 +869,7 @@ export default async function initializeTelegramBot(manager) {
         }),
     },
 
-    // ── /logout ───────────────────────────────────────────────────────────
+    // ── /logout ───────────────────────────────────────────────────────────────
     logout: {
       scope: "group",
       admin: true,
@@ -1211,7 +886,7 @@ export default async function initializeTelegramBot(manager) {
         }),
     },
 
-    // ── /restart ──────────────────────────────────────────────────────────
+    // ── /restart ──────────────────────────────────────────────────────────────
     restart: {
       scope: "group",
       admin: true,
@@ -1223,14 +898,12 @@ export default async function initializeTelegramBot(manager) {
             await manager.stop(sid);
             await sleep(1500);
             await manager.start(sid);
-            return ctx.reply(
-              `🔄 <b>${F("Session Restarted")}</b>\n\n📱 <code>${esc(phone)}</code>`,
-            );
+            return ctx.reply(`🔄 <b>${F("Session Restarted")}</b>\n\n📱 <code>${esc(phone)}</code>`);
           },
         }),
     },
 
-    // ── /reactp ───────────────────────────────────────────────────────────
+    // ── /reactp ───────────────────────────────────────────────────────────────
     reactp: {
       scope: "group",
       admin: true,
@@ -1245,56 +918,35 @@ export default async function initializeTelegramBot(manager) {
         }
 
         const emojis =
-          parts.slice(1).join("").match(
-            /\p{Emoji_Presentation}|\p{Extended_Pictographic}/gu,
-          ) || ["🔥"];
+          parts.slice(1).join("").match(/\p{Emoji_Presentation}|\p{Extended_Pictographic}/gu) || ["🔥"];
         const chosen = emojis[Math.floor(Math.random() * emojis.length)];
 
-        const active = (manager.getAllConnections() || []).find(
-          (c) => c.healthy,
-        );
-        if (!active)
-          return reply(`${E("fail")} ${F("No active WhatsApp session found.")}`);
+        const active = (manager.getAllConnections() || []).find((c) => c.healthy);
+        if (!active) return reply(`${E("fail")} ${F("No active WhatsApp session found.")}`);
         const sock = active.connection;
 
-        await reply(
-          `⏳ <b>${F("Reacting...")}</b>\n🎲 ${F("Chosen:")} ${chosen}`,
-        );
+        await reply(`⏳ <b>${F("Reacting...")}</b>\n🎲 ${F("Chosen:")} ${chosen}`);
 
         try {
-          const m = postLink.match(/\/channel\/[^/]+\/(\d+)/);
-          if (!m) {
-            return reply(
-              `${E("fail")} ${F("Could not extract post number from that link.")}`,
-            );
-          }
-          const msgNumber = Number(m[1]);
-
+          const msgNumber = parseInt(postLink.split("/").pop(), 10);
           const info = await sock.newsletterInfo(postLink);
           const msgs = await sock.newsletterFetchMessages(info.id, 20);
           const target = msgs.find((m) => m.newsletterServerId === msgNumber);
 
           if (!target) {
-            return reply(
-              `${E("fail")} ${F("Post #")}${msgNumber} ${F("not found in the last 20 messages.")}`,
-            );
+            return reply(`${E("fail")} ${F("Post #")}${msgNumber} ${F("not found in the last 20 messages.")}`);
           }
           await sock.newsletterReactMessage(info.id, target.key.id, chosen);
           return reply(
-            card(`${E("ok")} ${F("Reacted!")}`, [
-              `📌 ${F("Post:")} #${msgNumber}`,
-              `🎯 ${F("Emoji:")} ${chosen}`,
-            ]),
+            card(`${E("ok")} ${F("Reacted!")}`, [`📌 ${F("Post:")} #${msgNumber}`, `🎯 ${F("Emoji:")} ${chosen}`]),
           );
         } catch (err) {
-          return reply(
-            `${E("fail")} <b>${F("Failed:")}</b> <i>${esc(err?.message || String(err))}</i>`,
-          );
+          return reply(`${E("fail")} <b>${F("Failed:")}</b> <i>${esc(err?.message || String(err))}</i>`);
         }
       },
     },
 
-    // ── /s ────────────────────────────────────────────────────────────────
+    // ── /s — run code on ONE session ──────────────────────────────────────────
     s: {
       scope: "group",
       admin: true,
@@ -1317,8 +969,7 @@ export default async function initializeTelegramBot(manager) {
 
         const phone = normalizePhoneNumber(args.slice(0, spaceIdx));
         const code = args.slice(spaceIdx + 1).trim();
-        if (!phone || !code)
-          return reply(`${E("fail")} ${F("Missing number or code.")}`);
+        if (!phone || !code) return reply(`${E("fail")} ${F("Missing number or code.")}`);
 
         const sid = await manager.findSessionIdByPhone(phone);
         const entry = sid ? manager.sessions.get(sid) : null;
@@ -1359,24 +1010,14 @@ export default async function initializeTelegramBot(manager) {
           ].join("\n");
 
           if (str.length <= 3000) {
-            return reply(
-              [header, ``, `📤 ${F("Result:")}`, `<pre>${esc(str)}</pre>`].join(
-                "\n",
-              ),
-            );
+            return reply([header, ``, `📤 ${F("Result:")}`, `<pre>${esc(str)}</pre>`].join("\n"));
           }
 
           await sendAsFile(chatId, `s_${phone}.json`, str, {
-            caption: [
-              header,
-              ``,
-              `📟 <code>${esc(code.slice(0, 150))}${code.length > 150 ? "..." : ""}</code>`,
-            ].join("\n"),
+            caption: [header, ``, `📟 <code>${esc(code.slice(0, 150))}${code.length > 150 ? "..." : ""}</code>`].join("\n"),
             reply_to_message_id: replyId,
           });
-          return reply(
-            `👁 <b>${F("Preview (first 500 chars):")}</b>\n<pre>${esc(str.slice(0, 500))}...</pre>`,
-          );
+          return reply(`👁 <b>${F("Preview (first 500 chars):")}</b>\n<pre>${esc(str.slice(0, 500))}...</pre>`);
         } catch (err) {
           await safeDelete(chatId, statusMsg?.message_id);
           const msg = err?.message || String(err);
@@ -1394,7 +1035,7 @@ export default async function initializeTelegramBot(manager) {
       },
     },
 
-    // ── /as ───────────────────────────────────────────────────────────────
+    // ── /as — run code on ALL connected sessions ─────────────────────────────
     as: {
       scope: "group",
       admin: true,
@@ -1418,8 +1059,7 @@ export default async function initializeTelegramBot(manager) {
         const entries = [...manager.sessions.entries()].filter(
           ([, e]) => e?.sock && e.status === "connected",
         );
-        if (!entries.length)
-          return reply(`${E("fail")} ${F("No active sessions found.")}`);
+        if (!entries.length) return reply(`${E("fail")} ${F("No active sessions found.")}`);
 
         const statusMsg = await reply(
           [
@@ -1432,10 +1072,7 @@ export default async function initializeTelegramBot(manager) {
 
         const t0 = Date.now();
         const results = await Promise.allSettled(
-          entries.map(async ([sid, entry]) => ({
-            sid,
-            result: await runWithSock(entry.sock, code),
-          })),
+          entries.map(async ([sid, entry]) => ({ sid, result: await runWithSock(entry.sock, code) })),
         );
         const ms = Date.now() - t0;
         await safeDelete(chatId, statusMsg?.message_id);
@@ -1450,10 +1087,7 @@ export default async function initializeTelegramBot(manager) {
             ok++;
             let s;
             try {
-              s =
-                r.value.result === undefined
-                  ? "void"
-                  : JSON.stringify(r.value.result)?.slice(0, 100);
+              s = r.value.result === undefined ? "void" : JSON.stringify(r.value.result)?.slice(0, 100);
             } catch {
               s = String(r.value.result).slice(0, 100);
             }
@@ -1491,7 +1125,9 @@ export default async function initializeTelegramBot(manager) {
       },
     },
 
-    // ── /d ────────────────────────────────────────────────────────────────
+    // ── /d — shell command ────────────────────────────────────────────────────
+    // ⚠️ Remote code execution by design. Set OWNER_IDS in config.js to limit
+    // /d, /s and /as to specific Telegram user IDs instead of every group admin.
     d: {
       scope: "group",
       admin: true,
@@ -1508,21 +1144,11 @@ export default async function initializeTelegramBot(manager) {
         const TIMEOUT_MS = 30_000;
         const MAX_TEXT_CHARS = 1800;
 
-        await reply(
-          `⚙️ <b>${F("Executing...")}</b>\n<code>${esc(rawCmd)}</code>`,
-        );
+        await reply(`⚙️ <b>${F("Executing...")}</b>\n<code>${esc(rawCmd)}</code>`);
 
         const lines = [];
         let killed = false;
-        let replied = false;
-
-        const replyOnce = async (text, opts) => {
-          if (replied) return;
-          replied = true;
-          return reply(text, opts);
-        };
-
-        const child = spawn("bash", ["-lc", rawCmd]);
+        const child = spawn("bash", ["-lc", rawCmd], { env: process.env });
         const killTimer = setTimeout(() => {
           killed = true;
           try {
@@ -1535,8 +1161,7 @@ export default async function initializeTelegramBot(manager) {
             .toString()
             .split(/\r?\n/)
             .forEach((ln) => {
-              if (ln && lines.length < MAX_LINES)
-                lines.push(src === "err" ? `[ERR] ${ln}` : ln);
+              if (ln && lines.length < MAX_LINES) lines.push(src === "err" ? `[ERR] ${ln}` : ln);
             });
 
         child.stdout.on("data", (c) => pushLines(c, "out"));
@@ -1544,17 +1169,12 @@ export default async function initializeTelegramBot(manager) {
 
         child.on("error", async (err) => {
           clearTimeout(killTimer);
-          await replyOnce(
-            `${E("fail")} ${F("Spawn error:")} ${esc(String(err.message))}`,
-          );
+          await reply(`${E("fail")} ${F("Spawn error:")} ${esc(String(err.message))}`);
         });
 
         child.on("close", async (code) => {
           clearTimeout(killTimer);
-          if (replied) return;
-          if (!lines.length) {
-            return replyOnce(`⚠️ ${F("No output produced.")}`);
-          }
+          if (!lines.length) return reply(`⚠️ ${F("No output produced.")}`);
 
           const header = [
             `$ ${rawCmd}`,
@@ -1565,511 +1185,16 @@ export default async function initializeTelegramBot(manager) {
 
           if (payload.length > MAX_TEXT_CHARS || lines.length >= MAX_LINES) {
             const sent = await sendAsFile(chatId, "cmd_output.txt", payload, {
-              caption: `📄 <code>${esc(rawCmd.slice(0, 200))}${rawCmd.length > 200 ? "…" : ""}</code> · exit <b>${code}</b>`,
+              caption: `📄 <code>${esc(rawCmd)}</code> · exit <b>${code}</b>`,
               reply_to_message_id: replyId,
             });
             if (!sent) {
-              await replyOnce(
-                `⚠️ ${F("Output preview:")}\n<code>${esc(payload.slice(0, 1500))}</code>`,
-              );
+              await reply(`⚠️ ${F("Output preview:")}\n<code>${esc(payload.slice(0, 1500))}</code>`);
             }
           } else {
-            await replyOnce(`<pre>${esc(payload)}</pre>`);
+            await reply(`<pre>${esc(payload)}</pre>`);
           }
         });
-      },
-    },
-
-    // ── /setfont ──────────────────────────────────────────────────────────
-    setfont: {
-      scope: "group",
-      admin: true,
-      run: async ({ args, reply }) => {
-        const requested = (args || "").trim().toLowerCase();
-
-        if (!requested) {
-          const saved = currentFontName;
-          let text =
-            card(`🎨 ${F("Font Settings")}`, [
-              `${E("font")} <b>${F("Current:")}</b> <code>${saved}</code>`,
-            ]) + `\n\n`;
-
-          for (const name of FONT_NAMES) {
-            currentFontName = name;
-            const preview = F("Hello 123");
-            const mark = name === saved ? "🟢" : "⚪";
-            text += `${mark} <code>${name}</code> — ${preview}\n`;
-          }
-          currentFontName = saved;
-          text += `\n<i>${F("Use:")}</i> <code>/setfont bold</code>`;
-          return reply(text);
-        }
-
-        if (!FONT_STYLES[requested]) {
-          return reply(
-            `${E("fail")} <b>${F("Unknown Font")}</b>\n\n` +
-              `${F("Available:")} <code>${FONT_NAMES.join("</code> <code>")}</code>`,
-          );
-        }
-
-        currentFontName = requested;
-        await persistFont(requested);
-
-        return reply(
-          card(`✅ ${F("Font Updated")}`, [
-            `${E("font")} <b>${F("Style:")}</b> <code>${requested}</code>`,
-            `${E("sparkle")} <b>${F("Preview:")}</b>\n<pre>${F("Hello World 123")}</pre>`,
-          ]),
-        );
-      },
-    },
-
-    // ── /mute ─────────────────────────────────────────────────────────────
-    mute: {
-      scope: "group",
-      admin: true,
-      run: async ({ msg, args, chatId, reply }) => {
-        const target = resolveTarget(msg);
-        if (!target?.id) {
-          return reply(
-            `${E("warning")} <b>${F("Reply to a user to mute.")}</b>\n\n` +
-              `<code>/mute 10m</code>  · <code>/mute 2h</code>  · <code>/mute 1d</code>`,
-          );
-        }
-        if (!(await canRestrict(chatId))) {
-          return reply(
-            `${E("fail")} <b>${F("I need 'Restrict Members' permission.")}</b>`,
-          );
-        }
-
-        let sec = 3600;
-        const dm = (args || "").match(/^(\d+)\s*([smhd])?$/i);
-        if (dm) {
-          const n = parseInt(dm[1], 10);
-          const unit = (dm[2] || "s").toLowerCase();
-          sec =
-            unit === "s"
-              ? n
-              : unit === "m"
-                ? n * 60
-                : unit === "h"
-                  ? n * 3600
-                  : unit === "d"
-                    ? n * 86400
-                    : n;
-        }
-        const until = Math.floor(Date.now() / 1000) + sec;
-
-        try {
-          await tbot.restrictChatMember(
-            chatId,
-            target.id,
-            {
-              can_send_messages: false,
-              can_send_media_messages: false,
-              can_send_other_messages: false,
-              can_add_web_page_previews: false,
-            },
-            { until_date: until },
-          );
-          mutedUsers.set(`${chatId}:${target.id}`, Date.now() + sec * 1000);
-          return reply(
-            card(`${E("muted")} ${F("User Muted")}`, [
-              `${E("number")} <b>${F("User:")}</b> ${esc(target.name)}`,
-              `${E("timer")} <b>${F("Duration:")}</b> <code>${sec}s</code>`,
-            ]),
-          );
-        } catch (e) {
-          return reply(
-            `${E("fail")} <b>${F("Mute Failed:")}</b> <i>${esc(e?.message)}</i>`,
-          );
-        }
-      },
-    },
-
-    // ── /unmute ───────────────────────────────────────────────────────────
-    unmute: {
-      scope: "group",
-      admin: true,
-      run: async ({ msg, chatId, reply }) => {
-        const target = resolveTarget(msg);
-        if (!target?.id)
-          return reply(
-            `${E("warning")} <b>${F("Reply to a user to unmute.")}</b>`,
-          );
-        try {
-          await tbot.restrictChatMember(chatId, target.id, {
-            can_send_messages: true,
-            can_send_media_messages: true,
-            can_send_other_messages: true,
-            can_add_web_page_previews: true,
-          });
-          mutedUsers.delete(`${chatId}:${target.id}`);
-          return reply(
-            card(`🔊 ${F("User Unmuted")}`, [
-              `${E("number")} ${esc(target.name)}`,
-            ]),
-          );
-        } catch (e) {
-          return reply(
-            `${E("fail")} <b>${F("Unmute Failed:")}</b> <i>${esc(e?.message)}</i>`,
-          );
-        }
-      },
-    },
-
-    // ── /kick ─────────────────────────────────────────────────────────────
-    kick: {
-      scope: "group",
-      admin: true,
-      run: async ({ msg, chatId, reply }) => {
-        const target = resolveTarget(msg);
-        if (!target?.id)
-          return reply(`${E("warning")} <b>${F("Reply to a user to kick.")}</b>`);
-        try {
-          await tbot.banChatMember(chatId, target.id);
-          await tbot.unbanChatMember(chatId, target.id);
-          return reply(
-            card(`${E("kick")} ${F("User Kicked")}`, [esc(target.name)]),
-          );
-        } catch (e) {
-          return reply(
-            `${E("fail")} <b>${F("Kick Failed:")}</b> <i>${esc(e?.message)}</i>`,
-          );
-        }
-      },
-    },
-
-    // ── /ban ──────────────────────────────────────────────────────────────
-    ban: {
-      scope: "group",
-      admin: true,
-      run: async ({ msg, chatId, reply }) => {
-        const target = resolveTarget(msg);
-        if (!target?.id)
-          return reply(`${E("warning")} <b>${F("Reply to a user to ban.")}</b>`);
-        try {
-          await tbot.banChatMember(chatId, target.id);
-          return reply(
-            card(`${E("ban")} ${F("User Banned")}`, [esc(target.name)]),
-          );
-        } catch (e) {
-          return reply(
-            `${E("fail")} <b>${F("Ban Failed:")}</b> <i>${esc(e?.message)}</i>`,
-          );
-        }
-      },
-    },
-
-    // ── /unban ────────────────────────────────────────────────────────────
-    unban: {
-      scope: "group",
-      admin: true,
-      run: async ({ msg, chatId, reply }) => {
-        const target = resolveTarget(msg);
-        if (!target?.id)
-          return reply(
-            `${E("warning")} <b>${F("Reply to a user to unban.")}</b>`,
-          );
-        try {
-          await tbot.unbanChatMember(chatId, target.id);
-          return reply(card(`✅ ${F("User Unbanned")}`, [esc(target.name)]));
-        } catch (e) {
-          return reply(
-            `${E("fail")} <b>${F("Unban Failed:")}</b> <i>${esc(e?.message)}</i>`,
-          );
-        }
-      },
-    },
-
-    // ── /warn ─────────────────────────────────────────────────────────────
-    warn: {
-      scope: "group",
-      admin: true,
-      run: async ({ msg, args, chatId, reply }) => {
-        const target = resolveTarget(msg);
-        if (!target?.id)
-          return reply(`${E("warning")} <b>${F("Reply to a user to warn.")}</b>`);
-
-        const key = `${chatId}:${target.id}`;
-        const count = (warnings.get(key) || 0) + 1;
-        warnings.set(key, count);
-
-        const reason = (args || "").trim();
-        const rows = [
-          `${E("number")} <b>${F("User:")}</b> ${esc(target.name)}`,
-          `${E("warning")} <b>${F("Warnings:")}</b> ${count} / 3`,
-        ];
-        if (reason)
-          rows.push(
-            `${E("arrow")} <b>${F("Reason:")}</b> <i>${esc(reason)}</i>`,
-          );
-
-        let extra = "";
-        if (count >= 3) {
-          try {
-            const until = Math.floor(Date.now() / 1000) + 3600;
-            await tbot.restrictChatMember(
-              chatId,
-              target.id,
-              {
-                can_send_messages: false,
-                can_send_media_messages: false,
-                can_send_other_messages: false,
-                can_add_web_page_previews: false,
-              },
-              { until_date: until },
-            );
-            mutedUsers.set(key, Date.now() + 3600_000);
-            extra = `\n\n${E("muted")} <b>${F("Auto-muted for 1 hour (3 warnings).")}</b>`;
-            warnings.delete(key);
-          } catch {}
-        }
-        return reply(card(`${E("warning")} ${F("User Warned")}`, rows) + extra);
-      },
-    },
-
-    // ── /warnings ─────────────────────────────────────────────────────────
-    warnings: {
-      scope: "group",
-      admin: true,
-      run: async ({ msg, chatId, reply }) => {
-        const target = resolveTarget(msg);
-        if (!target?.id)
-          return reply(
-            `${E("warning")} <b>${F("Reply to check warnings.")}</b>`,
-          );
-        const count = warnings.get(`${chatId}:${target.id}`) || 0;
-        return reply(
-          card(`${E("warning")} ${F("Warnings")}`, [
-            `${E("number")} ${esc(target.name)}`,
-            `${E("arrow")} <b>${count} / 3</b>`,
-          ]),
-        );
-      },
-    },
-
-    // ── /resetwarn ────────────────────────────────────────────────────────
-    resetwarn: {
-      scope: "group",
-      admin: true,
-      run: async ({ msg, chatId, reply }) => {
-        const target = resolveTarget(msg);
-        if (!target?.id)
-          return reply(
-            `${E("warning")} <b>${F("Reply to reset warnings.")}</b>`,
-          );
-        warnings.delete(`${chatId}:${target.id}`);
-        return reply(card(`✅ ${F("Warnings Reset")}`, [esc(target.name)]));
-      },
-    },
-
-    // ── /promote ──────────────────────────────────────────────────────────
-    promote: {
-      scope: "group",
-      admin: true,
-      run: async ({ msg, chatId, reply }) => {
-        const target = resolveTarget(msg);
-        if (!target?.id)
-          return reply(
-            `${E("warning")} <b>${F("Reply to a user to promote.")}</b>`,
-          );
-        try {
-          await tbot.promoteChatMember(chatId, target.id, {
-            can_manage_chat: true,
-            can_delete_messages: true,
-            can_restrict_members: true,
-            can_invite_users: true,
-            can_pin_messages: true,
-          });
-          return reply(
-            card(`${E("promote")} ${F("User Promoted")}`, [esc(target.name)]),
-          );
-        } catch (e) {
-          return reply(
-            `${E("fail")} <b>${F("Promote Failed:")}</b> <i>${esc(e?.message)}</i>`,
-          );
-        }
-      },
-    },
-
-    // ── /demote ───────────────────────────────────────────────────────────
-    demote: {
-      scope: "group",
-      admin: true,
-      run: async ({ msg, chatId, reply }) => {
-        const target = resolveTarget(msg);
-        if (!target?.id)
-          return reply(
-            `${E("warning")} <b>${F("Reply to a user to demote.")}</b>`,
-          );
-        try {
-          await tbot.promoteChatMember(chatId, target.id, {
-            can_manage_chat: false,
-            can_delete_messages: false,
-            can_restrict_members: false,
-            can_invite_users: false,
-            can_pin_messages: false,
-            can_change_info: false,
-          });
-          return reply(
-            card(`${E("demote")} ${F("User Demoted")}`, [esc(target.name)]),
-          );
-        } catch (e) {
-          return reply(
-            `${E("fail")} <b>${F("Demote Failed:")}</b> <i>${esc(e?.message)}</i>`,
-          );
-        }
-      },
-    },
-
-    // ── /antilink ─────────────────────────────────────────────────────────
-    antilink: {
-      scope: "group",
-      admin: true,
-      run: async ({ args, chatId, reply }) => {
-        const sub = (args || "").trim().toLowerCase();
-        if (sub === "on" || sub === "enable") {
-          antilinkState.set(chatId, true);
-          return reply(
-            card(`🔗 ${F("Antilink Enabled")}`, [
-              `<i>${F("Links from non-admins will be deleted. 3 warnings = 1h mute.")}</i>`,
-            ]),
-          );
-        }
-        if (sub === "off" || sub === "disable") {
-          antilinkState.set(chatId, false);
-          return reply(
-            card(`🔓 ${F("Antilink Disabled")}`, [
-              `<i>${F("Links are now allowed.")}</i>`,
-            ]),
-          );
-        }
-        const isOn = antilinkState.get(chatId) === true;
-        return reply(
-          card(`🔗 ${F("Antilink Status")}`, [
-            `${E("arrow")} <b>${F("State:")}</b> ${isOn ? "🟢 " + F("On") : "🔴 " + F("Off")}`,
-            `<i>${F("Use:")}</i> <code>/antilink on</code> · <code>/antilink off</code>`,
-          ]),
-        );
-      },
-    },
-
-    // ── /welcome ──────────────────────────────────────────────────────────
-    welcome: {
-      scope: "group",
-      admin: true,
-      run: async ({ args, chatId, reply }) => {
-        const sub = (args || "").trim().toLowerCase();
-        if (sub === "on" || sub === "enable") {
-          welcomeState.set(chatId, true);
-          return reply(
-            card(`👋 ${F("Welcome Enabled")}`, [
-              `<i>${F("New members will be greeted.")}</i>`,
-            ]),
-          );
-        }
-        if (sub === "off" || sub === "disable") {
-          welcomeState.set(chatId, false);
-          return reply(
-            card(`🔇 ${F("Welcome Disabled")}`, [
-              `<i>${F("New members will join silently.")}</i>`,
-            ]),
-          );
-        }
-        const isOn = welcomeState.get(chatId) !== false;
-        return reply(
-          card(`👋 ${F("Welcome Status")}`, [
-            `${E("arrow")} <b>${F("State:")}</b> ${isOn ? "🟢 " + F("On") : "🔴 " + F("Off")}`,
-            `<i>${F("Use:")}</i> <code>/welcome on</code> · <code>/welcome off</code>`,
-          ]),
-        );
-      },
-    },
-
-    // ── /update ───────────────────────────────────────────────────────────
-    update: {
-      scope: "both",
-      run: async ({ msg, chatId, reply }) => {
-        const allowed = await isAdminOrOwner(msg);
-        if (!allowed) {
-          if (isPrivate(msg)) return;
-          return reply(ADMIN_ONLY_MSG());
-        }
-
-        const statusMsg = await reply(
-          card(`${E("update")} ${F("Updating Bot...")}`, [
-            `<i>${F("Pulling latest changes from git...")}</i>`,
-          ]),
-        );
-
-        const runCmd = (cmdStr) =>
-          new Promise((resolve) => {
-            const child = spawn("bash", ["-lc", cmdStr]);
-            let out = "";
-            let err = "";
-            child.stdout.on("data", (c) => (out += c.toString()));
-            child.stderr.on("data", (c) => (err += c.toString()));
-            child.on("close", (code) => resolve({ code, out, err }));
-            child.on("error", (e) =>
-              resolve({ code: -1, out: "", err: e.message }),
-            );
-          });
-
-        const pull = await runCmd(
-          "git fetch --all 2>&1 && git reset --hard origin/main 2>&1",
-        );
-        const pullOk = pull.code === 0;
-        const pullSummary = pullOk
-          ? pull.out.trim().split("\n").slice(-6).join("\n") ||
-            "Already up to date"
-          : `❌ ${pull.err.slice(0, 300)}`;
-        const npm = await runCmd("npm install --omit=dev 2>&1 | tail -3");
-
-        await safeEdit(
-          chatId,
-          statusMsg?.message_id,
-          [
-            card(`${pullOk ? "✅" : "❌"} ${F("Update Result")}`, [
-              `${E("update")} <b>${F("Git:")}</b>\n<code>${esc(pullSummary.slice(0, 400))}</code>`,
-              `${E("node")} <b>${F("Npm:")}</b>\n<code>${esc((npm.out || "ok").trim().slice(0, 200))}</code>`,
-            ]),
-            ``,
-            `<b>${F("Restarting bot in 3 seconds...")}</b>`,
-          ].join("\n"),
-        );
-
-        setTimeout(async () => {
-          console.log("[bot.js] 🔄 /update — restarting process...");
-          try {
-            await tbot.cleanup?.();
-          } catch {}
-          process.exit(0);
-        }, 3000);
-      },
-    },
-
-    // ── /reboot ───────────────────────────────────────────────────────────
-    reboot: {
-      scope: "both",
-      run: async ({ msg, reply }) => {
-        const allowed = await isAdminOrOwner(msg);
-        if (!allowed) {
-          if (isPrivate(msg)) return;
-          return reply(ADMIN_ONLY_MSG());
-        }
-        await reply(
-          card(`${E("reboot")} ${F("Rebooting...")}`, [
-            `<i>${F("Process restarts in 3 seconds.")}</i>`,
-          ]),
-        );
-        setTimeout(async () => {
-          console.log("[bot.js] 🔄 /reboot — restarting process...");
-          try {
-            await tbot.cleanup?.();
-          } catch {}
-          process.exit(0);
-        }, 3000);
       },
     },
   };
@@ -2077,21 +1202,18 @@ export default async function initializeTelegramBot(manager) {
   // aliases
   COMMANDS.commands = COMMANDS.help;
   COMMANDS.session = COMMANDS.sessions;
-  COMMANDS.botrestart = COMMANDS.reboot;
 
   // ═══════════════════════════════════════════════════════════════════════════
   //  COMMAND PARSER + DISPATCHER
   // ═══════════════════════════════════════════════════════════════════════════
+
+  // Accepts both "/cmd" and ".cmd" (Telegram only tags "/" as a bot_command)
   function parseCmd(msg) {
     if (!msg?.text) return null;
     const first = msg.entities?.[0];
     if (first?.type === "bot_command" && first.offset === 0) {
       return {
-        cmd: msg.text
-          .slice(0, first.length)
-          .split(/[@\s]/)[0]
-          .replace(/^[/.]/, "")
-          .toLowerCase(),
+        cmd: msg.text.slice(0, first.length).split(/[@\s]/)[0].replace(/^[/.]/, "").toLowerCase(),
         args: msg.text.slice(first.length).trim(),
       };
     }
@@ -2113,13 +1235,12 @@ export default async function initializeTelegramBot(manager) {
     const reply = (text, opts = {}) =>
       safeReply(chatId, text, { reply_to_message_id: replyId, ...opts });
 
-    console.log(
-      `[bot.js] /${cmd} from ${msg.from?.id || msg.sender_chat?.id} in ${chatId}`,
-    );
+    console.log(`[bot.js] /${cmd} from ${msg.from?.id || msg.sender_chat?.id} in ${chatId}`);
 
     const def = Object.hasOwn(COMMANDS, cmd) ? COMMANDS[cmd] : null;
     const okGroup = isAllowedGroup(msg);
 
+    // unknown command → only answer inside the allowed group
     if (!def) {
       if (!okGroup) return;
       return reply(
@@ -2127,160 +1248,47 @@ export default async function initializeTelegramBot(manager) {
       );
     }
 
+    // scope check
     const priv = isPrivate(msg);
     if (def.scope === "redirect" && priv) return redirectToGroup(chatId, replyId);
     if (!(def.scope === "both" ? priv || okGroup : okGroup)) return;
 
+    // permission checks
     if (def.admin && !(await isAdmin(msg))) {
-      return reply(ADMIN_ONLY_MSG());
+      return reply(`🚫 <b>${F("Admins Only")}</b>\n\n${F("This command is restricted to group admins.")}`);
     }
     if (def.owner && !(await isOwner(msg))) {
-      return reply(OWNER_ONLY_MSG());
+      return reply(`🚫 <b>${F("Owner Only")}</b>\n\n${F("This command is restricted to the bot owner.")}`);
     }
 
     return def.run({ msg, cmd, args, chatId, replyId, reply });
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
-  //  ANTILINK ENFORCEMENT
-  // ═══════════════════════════════════════════════════════════════════════════
-  async function enforceAntilink(msg) {
-    if (!isAllowedGroup(msg)) return;
-    if (antilinkState.get(msg.chat.id) !== true) return;
-
-    const text = msg.text || msg.caption || "";
-    if (!text) return;
-    const hasLink =
-      /(https?:\/\/|t\.me\/|www\.|wa\.me\/|chat\.whatsapp\.com)/i.test(text);
-    if (!hasLink) return;
-
-    // Only call the API if a link is actually present
-    if (await isAdmin(msg)) return;
-
-    try {
-      await tbot.deleteMessage(msg.chat.id, msg.message_id).catch(() => {});
-    } catch {}
-
-    const userId = msg.from?.id;
-    if (!userId) return;
-    const key = `${msg.chat.id}:${userId}`;
-    const count = (warnings.get(key) || 0) + 1;
-    warnings.set(key, count);
-
-    const name =
-      msg.from.first_name + (msg.from.last_name ? " " + msg.from.last_name : "");
-
-    const warnMsg = await safeReply(
-      msg.chat.id,
-      card(`${E("warning")} ${F("Antilink Triggered")}`, [
-        `${E("number")} <b>${F("User:")}</b> ${esc(name)}`,
-        `${E("warning")} <b>${F("Warnings:")}</b> ${count} / 3`,
-      ]),
-    );
-
-    if (count >= 3) {
-      try {
-        const until = Math.floor(Date.now() / 1000) + 3600;
-        await tbot.restrictChatMember(
-          msg.chat.id,
-          userId,
-          {
-            can_send_messages: false,
-            can_send_media_messages: false,
-            can_send_other_messages: false,
-            can_add_web_page_previews: false,
-          },
-          { until_date: until },
-        );
-        mutedUsers.set(key, Date.now() + 3600_000);
-        await safeReply(
-          msg.chat.id,
-          card(`${E("muted")} ${F("User Muted 1h")}`, [
-            `${esc(name)} ${F("reached 3 warnings.")}`,
-          ]),
-        );
-      } catch {}
-      warnings.delete(key);
-    }
-
-    if (warnMsg?.message_id) {
-      setTimeout(() => {
-        safeDelete(msg.chat.id, warnMsg.message_id);
-      }, AUTO_DELETE_MS);
-    }
-  }
-
-  // ═══════════════════════════════════════════════════════════════════════════
   //  EVENTS
   // ═══════════════════════════════════════════════════════════════════════════
+
+  // Leave groups that aren't the official one
   tbot.on("new_chat_members", async (msg) => {
     try {
-      if (!msg?.new_chat_members) return;
-
-      // Greet humans (if welcome is enabled)
-      const humans = msg.new_chat_members.filter((m) => m.id !== botId);
-      if (
-        humans.length > 0 &&
-        isAllowedGroup(msg) &&
-        welcomeState.get(msg.chat.id) !== false
-      ) {
-        for (const h of humans) {
-          const name = h.first_name + (h.last_name ? " " + h.last_name : "");
-          const emoji = pickRandomEmoji();
-          await safeReply(
-            msg.chat.id,
-            [
-              `${emoji} <b>${F("Welcome")}</b> ${esc(name)}!`,
-              ``,
-              `<i>${F("Use /help to see commands, /pair to link WhatsApp.")}</i>`,
-            ].join("\n"),
-          );
-        }
-      }
-
-      // Bot added handling
-      if (!botId || !msg.new_chat_members.some((m) => m.id === botId)) return;
+      if (!botId || !msg?.new_chat_members?.some((m) => m.id === botId)) return;
 
       if (!isAllowedGroup(msg)) {
-        console.log(
-          "[bot.js] Added to unauthorized group:",
-          msg.chat.id,
-          "— leaving",
-        );
+        console.log("[bot.js] Added to unauthorized group:", msg.chat.id, "— leaving");
         await safeReply(
           msg.chat.id,
-          card(`🚫 ${F("Unauthorized Group")}`, [
-            `<i>${F("This bot only works in our official group.")}</i>`,
-            ``,
-            `<a href="${esc(GROUP_INVITE_LINK)}">${F("Join the official group")}</a>`,
-          ]),
+          `<b>${F("Official group only")}</b>\n\n${F("This bot is available in our official Telegram group. Join us here:")}\n\n<a href="${esc(GROUP_INVITE_LINK)}">${F("Join the group")}</a>`,
         );
         await tbot.leaveChat(msg.chat.id).catch(() => {});
       } else {
         await safeReply(
           msg.chat.id,
-          card(`🎉 ${F("X-Miku is ready")}`, [
-            `${F("Use")} <code>/help</code> ${F("to browse commands, or")} <code>/pair</code> ${F("to link WhatsApp.")}`,
-          ]),
+          `🎉 <b>${F("X-Miku is ready")}</b>\n\nUse /help to browse commands or /pair to link a WhatsApp account.`,
         );
       }
     } catch (e) {
       console.error("[bot.js] new_chat_members error:", e);
     }
-  });
-
-  tbot.on("left_chat_member", async (msg) => {
-    try {
-      if (!isAllowedGroup(msg)) return;
-      if (welcomeState.get(msg.chat.id) === false) return;
-      const m = msg.left_chat_member;
-      if (!m || m.id === botId) return;
-      const name = m.first_name + (m.last_name ? " " + m.last_name : "");
-      await safeReply(
-        msg.chat.id,
-        `${E("goodbye")} <b>${F("Goodbye")}</b> ${esc(name)}!`,
-      );
-    } catch {}
   });
 
   // Inline buttons
@@ -2291,15 +1299,13 @@ export default async function initializeTelegramBot(manager) {
     try {
       if (!data || !chatId) return tbot.answerCallbackQuery(id).catch(() => {});
 
-      // Retry button: data = "repairr:DIGITS"
+      // "Pair again" button: data = "repairr:DIGITS"
       if (data.startsWith("repairr:")) {
         const digits = data.split(":")[1];
         if (!digits) return tbot.answerCallbackQuery(id).catch(() => {});
 
-        const userId =
-          query.from?.id ?? message?.chat?.id ?? `chat:${chatId}`;
-        const remaining =
-          PAIR_COOLDOWN_MS - (Date.now() - (pairCooldown.get(userId) || 0));
+        const userId = query.from?.id;
+        const remaining = PAIR_COOLDOWN_MS - (Date.now() - (pairCooldown.get(userId) || 0));
         if (remaining > 0) {
           return tbot
             .answerCallbackQuery(id, {
@@ -2317,8 +1323,7 @@ export default async function initializeTelegramBot(manager) {
       if (!(isPrivate(message) || isAllowedGroup(message))) return;
 
       if (data === "help") {
-        const admin = !isPrivate(message) ? await isAdmin({ chat: message.chat, from: query.from }) : false;
-        return safeReply(chatId, buildHelpMessage(admin), {
+        return safeReply(chatId, buildHelpMessage(), {
           reply_to_message_id: message.message_id,
           reply_markup: buildHelpKeyboard(),
         });
@@ -2337,11 +1342,7 @@ export default async function initializeTelegramBot(manager) {
           ].join("\n"),
           {
             reply_to_message_id: message.message_id,
-            reply_markup: {
-              inline_keyboard: [
-                [{ text: "Join official group", url: GROUP_INVITE_LINK }],
-              ],
-            },
+            reply_markup: { inline_keyboard: [[{ text: "Join official group", url: GROUP_INVITE_LINK }]] },
           },
         );
       }
@@ -2350,18 +1351,16 @@ export default async function initializeTelegramBot(manager) {
     }
   });
 
-  // Every message → antilink enforcement → command handler
+  // Every message → command handler
   tbot.on("message", async (msg) => {
     try {
-      const sender =
-        msg.from?.username || msg.from?.id || msg.sender_chat?.id || "?";
+      const sender = msg.from?.username || msg.from?.id || msg.sender_chat?.id || "?";
       console.log(
         `[bot.js] 📩 [${msg.chat?.id}/${msg.chat?.type}] @${sender}: ${(msg.text || "").slice(0, 120)}`,
       );
     } catch {}
 
     try {
-      await enforceAntilink(msg);
       await handleCommand(msg);
     } catch (e) {
       console.error("[bot.js] handleCommand error:", e);
@@ -2371,17 +1370,14 @@ export default async function initializeTelegramBot(manager) {
   // ═══════════════════════════════════════════════════════════════════════════
   //  WEBHOOK / POLLING
   // ═══════════════════════════════════════════════════════════════════════════
+
   if (USE_WEBHOOK) {
     try {
       const webhookUrl = `${RAILWAY_URL.replace(/\/$/, "")}/bot${BOT_TOKEN}`;
       await tbot.setWebHook(webhookUrl);
       console.log("[bot.js] ✅ Webhook set:", webhookUrl);
       const info = await tbot.getWebHookInfo();
-      console.log(
-        "[bot.js] 🔎 Webhook info:",
-        info.url,
-        info.last_error_message || "ok",
-      );
+      console.log("[bot.js] 🔎 Webhook info:", info.url, info.last_error_message || "ok");
     } catch (e) {
       console.error("[bot.js] Webhook setup failed:", e?.message);
     }
