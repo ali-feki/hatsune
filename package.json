@@ -42,7 +42,7 @@
     "protobufjs": "^8.8.1",
     "tough-cookie": "^6.0.0",
     "uuid": "^13.0.0",
-    "wa-multi-socket": "github:nightx-rebel/socksy",
+    "wa-multi-socket": "github:ali-feki/socksy",
     "yt-search": "latest"
   }
 }
