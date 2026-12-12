@@ -1,10 +1,10 @@
 // ═══════════════════════════════════════════════════════════════════════════
-//  X-Miku · WhatsApp Session Manager — Telegram Bot
+//  X-Miku · WhatsApp Session Manager — Telegram Bot (OLD style)
 //
-//  · Font locked to MONO (no /setfont)
-//  · Welcome + Antilink ALWAYS ON (no toggle commands)
-//  · Clean card styling with random decorative emojis
-//  · All known bugs patched
+//  · Mono font only (no /setfont)
+//  · Welcome + Antilink always on (no toggle commands)
+//  · OLD-style layout with ────𔓕 dividers
+//  · Random decorative emojis
 // ═══════════════════════════════════════════════════════════════════════════
 
 import { spawn } from "child_process";
@@ -15,9 +15,7 @@ import config from "../config.js";
 import TelegramBot from "node-telegram-bot-api";
 
 export default async function initializeTelegramBot(manager) {
-  // ═══════════════════════════════════════════════════════════════════════════
-  //  CONFIG
-  // ═══════════════════════════════════════════════════════════════════════════
+  // ── CONFIG ────────────────────────────────────────────────────────────────
   const BOT_TOKEN =
     config.BOT_TOKEN ||
     process.env.BOT_TOKEN_TELEGRAM ||
@@ -89,11 +87,11 @@ export default async function initializeTelegramBot(manager) {
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
-  //  IN-MEMORY STATE (welcome + antilink are always on — no state needed)
+  //  STATE (welcome + antilink always on)
   // ═══════════════════════════════════════════════════════════════════════════
-  const pairCooldown = new Map(); // userId → timestamp
-  const warnings = new Map(); // `${chatId}:${userId}` → count
-  const mutedUsers = new Map(); // `${chatId}:${userId}` → expireTs
+  const pairCooldown = new Map();
+  const warnings = new Map();
+  const mutedUsers = new Map();
 
   const cooldownSweepTimer = setInterval(() => {
     const now = Date.now();
@@ -107,35 +105,21 @@ export default async function initializeTelegramBot(manager) {
   cooldownSweepTimer.unref?.();
 
   // ═══════════════════════════════════════════════════════════════════════════
-  //  FONT — locked to mono (uppercase). No persistence, no switching.
+  //  FONT — mono only
   // ═══════════════════════════════════════════════════════════════════════════
   const MONO_UPPER = 0x1d670;
   const MONO_DIGIT = 0x1d7f6;
 
-  // Uppercase mono (for labels, headings, emphasis)
   const F = (text = "") => {
     let out = "";
     for (const ch of String(text).toUpperCase()) {
       const c = ch.charCodeAt(0);
-      if (c >= 65 && c <= 90) {
-        out += String.fromCodePoint(MONO_UPPER + (c - 65));
-      } else if (c >= 48 && c <= 57) {
-        out += String.fromCodePoint(MONO_DIGIT + (c - 48));
-      } else {
-        out += ch;
-      }
+      if (c >= 65 && c <= 90) out += String.fromCodePoint(MONO_UPPER + (c - 65));
+      else if (c >= 48 && c <= 57) out += String.fromCodePoint(MONO_DIGIT + (c - 48));
+      else out += ch;
     }
     return out;
   };
-
-  // Mixed-case mono (for card titles)
-  const M = (text = "") =>
-    String(text).replace(/[A-Za-z]/g, (ch) => {
-      const c = ch.charCodeAt(0);
-      return c <= 90
-        ? String.fromCodePoint(0x1d670 + (c - 65))
-        : String.fromCodePoint(0x1d68a + (c - 97));
-    });
 
   // ═══════════════════════════════════════════════════════════════════════════
   //  EMOJIS — fixed for function, random for decoration
@@ -150,6 +134,7 @@ export default async function initializeTelegramBot(manager) {
     promote: "⬆️", demote: "⬇️", shield: "🛡️", wrench: "🔧",
     restart: "🔄", update: "📦", reboot: "🔃", font: "🎨",
     welcome: "👋", goodbye: "👋", party: "🎉", arrow: "➥",
+    dot: "📍", bullet: "📍",
   };
   const E = (key) => EMOJI[key] || "▪️";
 
@@ -166,21 +151,22 @@ export default async function initializeTelegramBot(manager) {
   const R = () => EMOJI_POOL[Math.floor(Math.random() * EMOJI_POOL.length)];
 
   // ═══════════════════════════════════════════════════════════════════════════
-  //  TEXT HELPERS
+  //  TEXT HELPERS — OLD style
   // ═══════════════════════════════════════════════════════════════════════════
-  const LINE = "━━━━━━━━━━━━━━━━━━";
+  const LINE = "────────────────𔓕";
 
   const esc = (s = "") =>
     String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-  // Clean card. If `head` is omitted, a random emoji decorates the title.
-  const card = (title, rows = [], head = null) => {
-    const icon = head ?? R();
-    return [
-      `╭━━〔 ${icon} <b>${title}</b> 〕━━⬣`,
-      ...rows.filter((r) => r != null).map((r) => `┃ ${r}`),
-      `╰${LINE}⬣`,
-    ].join("\n");
+  // OLD-style block: title + divider + rows + divider
+  const block = (title, rows = [], footer = null) => {
+    const out = [];
+    if (title) out.push(title);
+    out.push(LINE);
+    for (const r of rows) if (r != null && r !== "") out.push(r);
+    out.push(LINE);
+    if (footer) out.push(footer);
+    return out.join("\n");
   };
 
   const isoToFlag = (iso) =>
@@ -261,9 +247,7 @@ export default async function initializeTelegramBot(manager) {
   async function canRestrict(chatId) {
     try {
       const me = await tbot.getChatMember(chatId, botId);
-      return (
-        me?.status === "administrator" && me?.can_restrict_members !== false
-      );
+      return me?.status === "administrator" && me?.can_restrict_members !== false;
     } catch {
       return false;
     }
@@ -293,20 +277,15 @@ export default async function initializeTelegramBot(manager) {
     return null;
   }
 
-  const ADMIN_ONLY_MSG = () =>
-    `🚫 <b>${F("Admins Only")}</b>\n\n${F("This command is restricted to group admins.")}`;
-  const OWNER_ONLY_MSG = () =>
-    `🚫 <b>${F("Owner Only")}</b>\n\n${F("This command is restricted to the bot owner.")}`;
+  const ADMIN_ONLY_MSG = () => `${E("fail")} <b>${F("Admins Only")}</b>`;
+  const OWNER_ONLY_MSG = () => `${E("fail")} <b>${F("Owner Only")}</b>`;
 
   // ═══════════════════════════════════════════════════════════════════════════
   //  SEND HELPERS
   // ═══════════════════════════════════════════════════════════════════════════
   async function safeReply(chatId, text, opts = {}) {
     try {
-      return await tbot.sendMessage(chatId, text, {
-        parse_mode: "HTML",
-        ...opts,
-      });
+      return await tbot.sendMessage(chatId, text, { parse_mode: "HTML", ...opts });
     } catch (error) {
       console.error("[bot.js] sendMessage failed:", error?.message);
       return null;
@@ -327,16 +306,11 @@ export default async function initializeTelegramBot(manager) {
   }
 
   const safeDelete = (chatId, msgId) =>
-    msgId
-      ? tbot.deleteMessage(chatId, msgId).catch(() => {})
-      : Promise.resolve();
+    msgId ? tbot.deleteMessage(chatId, msgId).catch(() => {}) : Promise.resolve();
 
   async function sendMedia(method, chatId, media, options = {}) {
     try {
-      return await tbot[method](chatId, media, {
-        parse_mode: "HTML",
-        ...options,
-      });
+      return await tbot[method](chatId, media, { parse_mode: "HTML", ...options });
     } catch (error) {
       console.error(`[bot.js] ${method} failed:`, error?.message || error);
       return null;
@@ -422,115 +396,88 @@ export default async function initializeTelegramBot(manager) {
     ],
   });
 
-  function buildPairSuccessMessage(rawArg, rawCode, countryInfo, digits) {
+  function buildPairSuccessMessage(rawArg, rawCode, countryInfo) {
     const code = fmtCode(rawCode);
     const country = countryInfo
-      ? `${isoToFlag(countryInfo.iso)} <b>${esc(countryInfo.name)}</b> (+${countryInfo.callingCode})`
-      : `<i>Country unknown</i>`;
+      ? `${isoToFlag(countryInfo.iso)} <b>${F(countryInfo.name)}</b> (+${countryInfo.callingCode})`
+      : `<i>${F("Country unknown")}</i>`;
 
     const text = [
-      `${E("pairReady")} <b>${M("Hey Pairing Code Is Ready")}</b>`,
+      `${E("pairReady")} <b>${F("Hey! Pairing Code Is Ready")}</b>`,
+      LINE,
+      `${E("number")} <b>${F("Number:")}</b> <code>${esc(rawArg)}</code>`,
+      `${E("country")} <b>${F("Country:")}</b> ${country}`,
       ``,
-      card(
-        M("PAIR CODE"),
-        [
-          `${E("number")} <b>${M("Number:")}</b> <code>${esc(rawArg)}</code>`,
-          `${E("country")} <b>${M("Country:")}</b> ${country}`,
-          `${E("code")} <b>${M("Code:")}</b> 『<code>${esc(code)}</code>』`,
-        ],
-        "🔑",
-      ),
-      ``,
-      `<b>${M("How to connect")}</b>`,
-      `${E("settings")} ${M("Open WhatsApp → Settings → Linked Devices")}`,
-      `${E("link")} ${M("Tap Link a Device")}`,
-      `${E("keyboard")} ${M("Enter the pairing code above")}`,
-      ``,
-      `${E("timer")} <b>${M("Code window: up to 3 minutes.")}</b>`,
+      `${E("code")} <b>${F("Pairing Code:")}</b> <code>${esc(code)}</code>`,
+      LINE,
+      `${E("settings")} <b>${F("How to Connect")}</b>`,
+      `${E("link")} ${F("Open WhatsApp → Settings → Linked Devices")}`,
+      `${E("keyboard")} ${F("Tap Link a Device")}`,
+      `${E("dot")} ${F("Enter the pairing code above")}`,
+      LINE,
+      `${E("timer")} <b>${F("Expires in about 3 minutes.")}</b>`,
     ].join("\n");
 
     const reply_markup = {
       inline_keyboard: [
         [{ text: code, copy_text: { text: code } }],
-        [{ text: "Open WhatsApp channel", url: WA_CHANNEL_LINK }],
-        [{ text: "🔁 Pair another account", callback_data: "pair_help" }],
+        [{ text: "WA Channel", url: WA_CHANNEL_LINK }],
       ],
     };
+
     return { text, reply_markup };
   }
 
   const buildHelpMessage = (isAdminUser = false) => {
-    const lines = [
-      `${R()} <b>${F("X-Miku · WhatsApp Session Manager")}</b>`,
-      ``,
-      card(
-        `📲 ${F("Pairing")}`,
-        [
-          `<code>/pair +91XXXXXXXXXX</code>  ${F("Create a link code")}`,
-          `<code>/ping</code>  ${F("Check response time")}`,
-        ],
-        "📲",
-      ),
+    const parts = [
+      `${E("dot")} <b>${F("User Commands")}</b>`,
+      LINE,
+      `${E("dot")} <code>/start</code> — ${F("Welcome message")}`,
+      `${E("dot")} <code>/pair +92XXXXXXXXXX</code> — ${F("Generate pair code")}`,
+      `${E("dot")} <code>/ping</code> — ${F("Check bot latency")}`,
+      `${E("dot")} <code>/help</code> — ${F("Show this menu")}`,
     ];
 
     if (isAdminUser) {
-      lines.push(
+      parts.push(
         ``,
-        card(
-          `🧰 ${F("Session tools")}`,
-          [
-            `<code>/sessions</code>  ${F("Connected accounts")}`,
-            `<code>/status</code>  ${F("Bot health and uptime")}`,
-            `<code>/health</code>  ${F("Runtime metrics")}`,
-            `<code>/id</code>  ${F("Chat and user IDs")}`,
-            `<code>/restart NUMBER</code>  ${F("Reconnect an account")}`,
-            `<code>/stop NUMBER</code>  ${F("Pause an account")}`,
-            `<code>/logout NUMBER</code>  ${F("Remove an account")}`,
-            `<code>/reactp LINK [EMOJI]</code>  ${F("React to a channel post")}`,
-          ],
-          "🧰",
-        ),
+        `${E("shield")} <b>${F("Admin Commands")}</b>`,
+        LINE,
+        `${E("dot")} <code>/sessions</code> — ${F("List all WA sessions")}`,
+        `${E("dot")} <code>/status</code> — ${F("Bot status")}`,
+        `${E("dot")} <code>/health</code> — ${F("Runtime metrics")}`,
+        `${E("dot")} <code>/id</code> — ${F("Chat and user IDs")}`,
+        `${E("dot")} <code>/s &lt;id&gt; &lt;code&gt;</code> — ${F("Run JS on one session")}`,
+        `${E("dot")} <code>/as &lt;code&gt;</code> — ${F("Run JS on ALL sessions")}`,
+        `${E("dot")} <code>/stop &lt;id&gt;</code> — ${F("Stop session")}`,
+        `${E("dot")} <code>/logout &lt;id&gt;</code> — ${F("Logout session")}`,
+        `${E("dot")} <code>/restart &lt;id&gt;</code> — ${F("Restart session")}`,
+        `${E("dot")} <code>/reactp &lt;link&gt;</code> — ${F("React to WA channel post")}`,
+        `${E("dot")} <code>/d &lt;cmd&gt;</code> — ${F("Run shell command")}`,
+        `${E("dot")} <code>/update</code> — ${F("Git pull + restart bot")}`,
+        `${E("dot")} <code>/reboot</code> — ${F("Restart bot only")}`,
         ``,
-        card(
-          `⚡ ${F("Power tools")}`,
-          [
-            `<code>/s NUMBER CODE</code>  ${F("Socket query")}`,
-            `<code>/as CODE</code>  ${F("Run on all sessions")}`,
-            `<code>/d COMMAND</code>  ${F("Server command")}`,
-            `<code>/update</code>  ${F("Git pull + restart")}`,
-            `<code>/reboot</code>  ${F("Restart bot only")}`,
-          ],
-          "⚡",
-        ),
-        ``,
-        card(
-          `🛡️ ${F("Moderation")}`,
-          [
-            `<code>/mute 10m</code>  ${F("Reply to mute")}`,
-            `<code>/unmute</code> · <code>/kick</code> · <code>/ban</code> · <code>/unban</code>  ${F("(reply)")}`,
-            `<code>/warn [reason]</code> · <code>/warnings</code> · <code>/resetwarn</code>`,
-            `<code>/promote</code> · <code>/demote</code>  ${F("(reply)")}`,
-          ],
-          "🛡️",
-        ),
+        `${E("shield")} <b>${F("Moderation")}</b>`,
+        LINE,
+        `${E("dot")} <code>/mute &lt;time&gt;</code> — ${F("Reply to user")}`,
+        `${E("dot")} <code>/unmute</code> — ${F("Reply to user")}`,
+        `${E("dot")} <code>/kick</code> — ${F("Kick replied user")}`,
+        `${E("dot")} <code>/ban</code> — ${F("Ban replied user")}`,
+        `${E("dot")} <code>/unban</code> — ${F("Unban replied user")}`,
+        `${E("dot")} <code>/warn</code> — ${F("Warn replied user")}`,
+        `${E("dot")} <code>/warnings</code> — ${F("Check warnings")}`,
+        `${E("dot")} <code>/resetwarn</code> — ${F("Reset warnings")}`,
+        `${E("dot")} <code>/promote</code> — ${F("Promote replied user")}`,
+        `${E("dot")} <code>/demote</code> — ${F("Demote replied user")}`,
       );
     }
 
-    lines.push(
-      ``,
-      card(
-        `💡 ${F("More")}`,
-        [
-          `<code>/about</code>  ${F("About this bot")}`,
-          `<code>/help</code> · <code>/commands</code>  ${F("This menu")}`,
-        ],
-        "💡",
-      ),
-      ``,
-      `<i>${F("Welcome is always on · Antilink is always on · Font is mono.")}</i>`,
+    parts.push(
+      LINE,
+      `${E("settings")} <b>${F("Example:")}</b> <code>/pair +923070028262</code>`,
     );
 
-    return lines.join("\n");
+    return parts.join("\n");
   };
 
   const buildHelpKeyboard = () => ({
@@ -546,9 +493,7 @@ export default async function initializeTelegramBot(manager) {
   async function cleanupStaleSession(sid) {
     const entry = manager.sessions.get(sid);
     if (!entry) return;
-    const stuck = ["starting", "reconnecting", "connecting"].includes(
-      entry.status,
-    );
+    const stuck = ["starting", "reconnecting", "connecting"].includes(entry.status);
     const dead = entry.sock && manager.isRunning?.(sid) === false;
     if (stuck || dead) await manager.stop(sid).catch(() => {});
   }
@@ -559,18 +504,14 @@ export default async function initializeTelegramBot(manager) {
 
     const digits = normalizePhoneNumber(rawArg);
     if (!isValidPhone(digits)) {
-      return reply(
-        `${E("fail")} Please enter a valid international phone number (7–15 digits, no leading zero).`,
-      );
+      return reply(`${E("fail")} ${F("Please enter a valid international phone number (7–15 digits).")}`);
     }
 
     const countryInfo = detectCountry(digits);
     const sid = makeTempSessionId(digits);
 
     if (!manager.reservePhonePairing(digits, sid)) {
-      return reply(
-        `⏳ A pairing attempt is already in progress for this number. Please wait for it to finish.`,
-      );
+      return reply(`⏳ ${F("A pairing attempt is already in progress for this number.")}`);
     }
 
     let connectedSid;
@@ -578,23 +519,17 @@ export default async function initializeTelegramBot(manager) {
       connectedSid = await manager.findConnectedSessionIdByPhone(digits);
     } catch (error) {
       manager.releasePhonePairing(sid);
-      return reply(
-        `${E("fail")} Could not check this phone's session: ${esc(error?.message || error)}`,
-      );
+      return reply(`${E("fail")} ${F("Could not check phone session:")} ${esc(error?.message || error)}`);
     }
     if (connectedSid) {
       manager.releasePhonePairing(sid);
       return reply(
         [
-          card(
-            M("Already Paired"),
-            [
-              `${E("number")} <b>${M("Number:")}</b> <code>${esc(rawArg)}</code>`,
-            ],
-            "✘",
-          ),
-          ``,
-          `<i>Use /restart ${esc(digits)} to reconnect it, or /logout ${esc(digits)} to remove it and pair again.</i>`,
+          `${E("fail")} <b>${F("Already Paired")}</b>`,
+          LINE,
+          `${E("number")} <b>${F("Number:")}</b> <code>${esc(rawArg)}</code>`,
+          LINE,
+          `<i>${F("Use /restart")} ${esc(digits)} ${F("to reconnect, or /logout")} ${esc(digits)} ${F("to remove and pair again.")}</i>`,
         ].join("\n"),
       );
     }
@@ -603,60 +538,43 @@ export default async function initializeTelegramBot(manager) {
       await manager.cleanupPhoneSessions(digits);
     } catch (error) {
       manager.releasePhonePairing(sid);
-      return reply(
-        `${E("fail")} Could not clear an old pairing attempt: ${esc(error?.message || error)}`,
-      );
+      return reply(`${E("fail")} ${F("Could not clear old pairing:")} ${esc(error?.message || error)}`);
     }
 
     const loadingMsg = await reply(
       [
-        `${R()} <b>${M("Generating Pair Code...")}</b>`,
+        `${E("timer")} <b>${F("Generating Pair Code...")}</b>`,
+        LINE,
+        `${E("number")} <b>${F("Number:")}</b> <code>${esc(rawArg)}</code>`,
+        countryInfo
+          ? `${isoToFlag(countryInfo.iso)} <b>${F(countryInfo.name)}</b> (+${countryInfo.callingCode})`
+          : `<i>${F("Country not detected — trying anyway")}</i>`,
         ``,
-        card(
-          M("PLEASE WAIT"),
-          [
-            `${E("number")} <b>${M("Number:")}</b> <code>${esc(rawArg)}</code>`,
-            countryInfo
-              ? `${isoToFlag(countryInfo.iso)} <b>${esc(countryInfo.name)}</b> (+${countryInfo.callingCode})`
-              : `<i>Country not detected — trying anyway</i>`,
-          ],
-          "⏳",
-        ),
+        `${E("settings")} <i>${F("Please wait a moment...")}</i>`,
       ].join("\n"),
     );
 
     let rawCode = null;
     try {
       await cleanupStaleSession(sid);
-      rawCode = await manager.requestPairingCode(sid, digits, {
-        timeoutMs: 30_000,
-      });
+      rawCode = await manager.requestPairingCode(sid, digits, { timeoutMs: 30_000 });
     } catch (err) {
       await safeDelete(chatId, loadingMsg?.message_id);
       manager.logout(sid).catch(() => {});
       manager.releasePhonePairing(sid);
       return reply(
         [
-          card(
-            M("Pairing Not Successful"),
-            [
-              `${E("number")} <b>${M("Number:")}</b> +${esc(digits)}`,
-              `${E("arrow")} <b>${M("Reason:")}</b> ${esc(String(err?.message || err))}`,
-            ],
-            "❌",
-          ),
-          ``,
-          `<b>${M("Please try pairing again with Miku.")} ♡</b>`,
+          `${E("fail")} <b>${F("Pairing Failed")}</b>`,
+          LINE,
+          `${E("number")} <b>${F("Number:")}</b> <code>+${esc(digits)}</code>`,
+          `${E("dot")} <b>${F("Reason:")}</b> <i>${esc(String(err?.message || err))}</i>`,
+          LINE,
+          `${E("settings")} <i>${F("Please try pairing again with X-Miku.")}</i>`,
         ].join("\n"),
         {
           reply_markup: {
             inline_keyboard: [
-              [
-                {
-                  text: `🔁 Retry /pair +${digits}`,
-                  callback_data: `repairr:${digits}`,
-                },
-              ],
+              [{ text: `🔁 Retry /pair +${digits}`, callback_data: `repairr:${digits}` }],
             ],
           },
         },
@@ -668,21 +586,11 @@ export default async function initializeTelegramBot(manager) {
     if (!rawCode) {
       manager.releasePhonePairing(sid);
       manager.logout(sid).catch(() => {});
-      return reply(
-        `${E("fail")} ${F("No pair code returned — please try again.")}`,
-      );
+      return reply(`${E("fail")} ${F("No pair code returned — please try again.")}`);
     }
 
-    const { text, reply_markup } = buildPairSuccessMessage(
-      rawArg,
-      rawCode,
-      countryInfo,
-      digits,
-    );
-    const pairMsg = await reply(text, {
-      reply_markup,
-      disable_web_page_preview: true,
-    });
+    const { text, reply_markup } = buildPairSuccessMessage(rawArg, rawCode, countryInfo);
+    const pairMsg = await reply(text, { reply_markup, disable_web_page_preview: true });
 
     if (!pairMsg?.message_id) {
       manager.releasePhonePairing(sid);
@@ -694,33 +602,26 @@ export default async function initializeTelegramBot(manager) {
     const displayNum = `+${digits}`;
 
     const connectedText = [
-      `${E("connected")} <b>${M("BOT CONNECTED!")}</b>`,
+      `${E("connected")} <b>${F("Bot Connected!")}</b>`,
+      LINE,
+      `${E("ok")} <b>${F("Successfully linked!")}</b>`,
       ``,
-      card(
-        M("Successfully linked"),
-        [
-          `${E("number")} <b>${M("Number:")}</b> <code>${esc(displayNum)}</code>`,
-          countryInfo
-            ? `${isoToFlag(countryInfo.iso)} <b>${esc(countryInfo.name)}</b> (+${countryInfo.callingCode})`
-            : `<i>Country unknown</i>`,
-        ],
-        "🎉",
-      ),
+      `${E("number")} <b>${F("Number:")}</b> <code>${esc(displayNum)}</code>`,
+      countryInfo
+        ? `${isoToFlag(countryInfo.iso)} <b>${F(countryInfo.name)}</b> (+${countryInfo.callingCode})`
+        : `<i>${F("Country unknown")}</i>`,
+      LINE,
+      `${E("settings")} <i>${F("Session is ready to use!")}</i>`,
     ].join("\n");
 
     const failedText = [
-      `${E("fail")} <b>${M("PAIR UNSUCCESSFUL")}</b>`,
+      `${E("fail")} <b>${F("Pair Unsuccessful")}</b>`,
+      LINE,
+      `${E("timeout")} <b>${F("Timed out — code was not used.")}</b>`,
       ``,
-      card(
-        M("Timed out"),
-        [
-          `${M("The code was not used.")}`,
-          `${E("number")} <b>${M("Number:")}</b> <code>${esc(displayNum)}</code>`,
-        ],
-        "⏰",
-      ),
-      ``,
-      `${E("retry")} <b>${M("Please try again:")}</b>`,
+      `${E("dot")} <b>${F("Number:")}</b> <code>${esc(displayNum)}</code>`,
+      LINE,
+      `${E("settings")} <b>${F("Please try again:")}</b>`,
       `<code>/pair ${esc(displayNum)}</code>`,
     ].join("\n");
 
@@ -740,12 +641,7 @@ export default async function initializeTelegramBot(manager) {
             await safeEdit(chatId, msgId, failedText, {
               reply_markup: {
                 inline_keyboard: [
-                  [
-                    {
-                      text: `🔁 Retry /pair ${displayNum}`,
-                      callback_data: `repairr:${digits}`,
-                    },
-                  ],
+                  [{ text: `🔁 Retry /pair ${displayNum}`, callback_data: `repairr:${digits}` }],
                   [{ text: "WA Channel", url: WA_CHANNEL_LINK }],
                 ],
               },
@@ -761,17 +657,14 @@ export default async function initializeTelegramBot(manager) {
       .catch((e) => {
         manager.releasePhonePairing(sid);
         manager.logout(sid).catch(() => {});
-        console.error(
-          `[bot.js] awaitPairingOutcome error for ${sid}:`,
-          e?.message || e,
-        );
+        console.error(`[bot.js] awaitPairingOutcome error for ${sid}:`, e?.message || e);
       });
 
     return pairMsg;
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
-  //  CODE-EXECUTION HELPERS
+  //  CODE-EXEC HELPERS
   // ═══════════════════════════════════════════════════════════════════════════
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 
@@ -841,19 +734,18 @@ export default async function initializeTelegramBot(manager) {
     sock?.user?.name || sock?.user?.id?.split(":")?.[0] || fallback;
 
   // ═══════════════════════════════════════════════════════════════════════════
-  //  PRIVATE REDIRECT (text fallback)
+  //  PRIVATE REDIRECT
   // ═══════════════════════════════════════════════════════════════════════════
   const redirectToGroup = async (chatId, replyToId) => {
     const fallbackText = [
-      `${R()} <b>${M("Welcome to X-MIKU ♡ WA Mini Bot.")}</b>`,
+      `${R()} <b>${F("Welcome to X-MIKU Bot")}</b>`,
+      LINE,
+      `${E("welcome")} <b>${F("To pair your WhatsApp number, first join our group.")}</b>`,
       ``,
-      `<b>${M("Pair your WA number — first join our group.")}</b>`,
-      ``,
-      `<b>${M("Then use the command below with your number:")}</b>`,
-      ``,
-      `<code>/pair +917002826276</code>`,
-      ``,
-      `<i>${M("Make sure to include the country code.")}</i>`,
+      `${E("dot")} <b>${F("Then use the command below with your number:")}</b>`,
+      `<code>/pair +923003588996</code>`,
+      LINE,
+      `${E("settings")} <i>${F("Make sure to include your country code.")}</i>`,
     ].join("\n");
 
     const reply_markup = {
@@ -866,11 +758,7 @@ export default async function initializeTelegramBot(manager) {
       "sendVideo",
       chatId,
       "https://files.catbox.moe/pohkxl.mp4",
-      {
-        caption: fallbackText,
-        reply_to_message_id: replyToId,
-        reply_markup,
-      },
+      { caption: fallbackText, reply_to_message_id: replyToId, reply_markup },
     );
 
     if (!sent) {
@@ -890,18 +778,14 @@ export default async function initializeTelegramBot(manager) {
 
   async function sessionAction({ reply, args, usage, run }) {
     const phone = phoneArg(args);
-    if (!phone) return reply(`❓ ${F("Usage:")} <code>${usage}</code>`);
+    if (!phone) return reply(`${E("dot")} <b>${F("Usage:")}</b> <code>${usage}</code>`);
     const sid = await manager.findSessionIdByPhone(phone);
     if (!sid)
-      return reply(
-        `${E("fail")} ${F("No paired session found for")} <code>${esc(phone)}</code>`,
-      );
+      return reply(`${E("fail")} <b>${F("No paired session found for")}</b> <code>${esc(phone)}</code>`);
     try {
       return await run(sid, phone);
     } catch (e) {
-      return reply(
-        `${E("fail")} ${F("Action failed:")} <i>${esc(e?.message)}</i>`,
-      );
+      return reply(`${E("fail")} <b>${F("Action failed:")}</b> <i>${esc(e?.message)}</i>`);
     }
   }
 
@@ -911,28 +795,16 @@ export default async function initializeTelegramBot(manager) {
       scope: "redirect",
       run: async ({ chatId, replyId }) => {
         const body = [
-          `${R()} <b>${M("X-MIKU Free WhatsApp Mini Bot")}</b>`,
+          `${R()} <b>${F("X-MIKU Free WhatsApp Mini Bot")}</b>`,
+          LINE,
+          `${E("number")} <b>${F("Pair your WhatsApp number with:")}</b>`,
+          `<code>/pair +923003588996</code>`,
+          LINE,
+          `${E("settings")} <b>${F("Need help?")}</b> <code>/help</code>`,
           ``,
-          card(
-            M("GET STARTED"),
-            [
-              `<b>➥ ${M("Pair your WA number:")}</b>`,
-              `<b>✆ ${M("Example:")}</b> /pair +917002826276`,
-              `<b>ヅ ${M("Need help with pairing?")}</b> /help`,
-            ],
-            "🚀",
-          ),
-          ``,
-          card(
-            `♕ ${M("Developers")}`,
-            [
-              `${M("Sumon")} — @nightx_rebel`,
-              `${M("Bittu")} — @bittu_1m`,
-            ],
-            "👑",
-          ),
-          ``,
-          `<b>${M("Made with love by X-MIKU")} ♡</b>`,
+          `${E("dot")} ${F("Type /help to see all commands")}`,
+          LINE,
+          `♡ <i>${F("Made with love by X-MIKU")}</i>`,
         ].join("\n");
 
         const reply_markup = {
@@ -976,10 +848,10 @@ export default async function initializeTelegramBot(manager) {
         reply(
           [
             `${R()} <b>${F("X-Miku WhatsApp Session Manager")}</b>`,
-            ``,
+            LINE,
             F("Pair and manage WhatsApp sessions from Telegram."),
-            F("Pairing codes are temporary. Only pair accounts you own or are authorized to manage."),
-            ``,
+            F("Pairing codes are temporary. Only pair accounts you own."),
+            LINE,
             `${F("Commands:")} <code>/help</code>`,
             `<a href="${esc(GROUP_INVITE_LINK)}">${F("Official Telegram group")}</a>`,
             `<a href="${esc(WA_CHANNEL_LINK)}">${F("WhatsApp channel")}</a>`,
@@ -993,12 +865,12 @@ export default async function initializeTelegramBot(manager) {
       scope: "redirect",
       run: async ({ chatId, reply }) => {
         const start = Date.now();
-        const m = await reply("🏓 Pong!");
+        const m = await reply(F("Pinging..."));
         if (!m?.message_id) return m;
         return safeEdit(
           chatId,
           m.message_id,
-          `🏓 <b>Pong!</b>\n⚡ <b>${Date.now() - start}ms</b>`,
+          `🏓 <b>${F("Pong!")}</b>: ${Date.now() - start} ${F("MS")}`,
         );
       },
     },
@@ -1010,16 +882,12 @@ export default async function initializeTelegramBot(manager) {
         if (!args) {
           return reply(
             [
-              card(
-                M("Usage"),
-                [
-                  `${E("phone")} <code>/pair +917074420859</code>`,
-                  `${E("phone")} <code>/pair 917074420859</code>`,
-                ],
-                "📲",
-              ),
-              ``,
-              `${E("globe")} <b>${M("Include your country code.")}</b>`,
+              `${E("dot")} <b>${F("Usage")}</b>`,
+              LINE,
+              `${E("phone")} <code>/pair +917074420859</code>`,
+              `${E("phone")} <code>/pair 917074420859</code>`,
+              LINE,
+              `${E("settings")} <b>${F("Include your country code.")}</b>`,
             ].join("\n"),
           );
         }
@@ -1027,7 +895,7 @@ export default async function initializeTelegramBot(manager) {
         const digits = normalizePhoneNumber(args);
         if (!isValidPhone(digits)) {
           return reply(
-            `${E("fail")} <b>${M("Invalid number. Example:")}</b> <code>/pair +917074420859</code>`,
+            `${E("fail")} <b>${F("Invalid number.")}</b>\n\n${E("settings")} <b>${F("Example:")}</b> <code>/pair +917074420859</code>`,
           );
         }
 
@@ -1036,7 +904,7 @@ export default async function initializeTelegramBot(manager) {
           PAIR_COOLDOWN_MS - (Date.now() - (pairCooldown.get(userId) || 0));
         if (remaining > 0) {
           return reply(
-            `${R()} <b>${M(`Please wait ${Math.ceil(remaining / 1000)}s before requesting another code.`)}</b>`,
+            `${R()} <b>${F("Slow down!")}</b>\n${LINE}\n${E("timer")} <b>${F("Please wait")} ${Math.ceil(remaining / 1000)}${F("S")}</b>`,
           );
         }
         pairCooldown.set(userId, Date.now());
@@ -1053,23 +921,27 @@ export default async function initializeTelegramBot(manager) {
         const conns = manager.getAllConnections?.() || [];
         if (!conns.length) {
           return reply(
-            `🌙 <b>${F("No Active Sessions")}</b>\n\n${F("No sessions are currently registered.")}`,
+            `${E("fail")} <b>${F("No Active Sessions")}</b>\n${LINE}\n${E("settings")} <i>${F("No sessions are currently registered.")}</i>`,
           );
         }
         const online = conns.filter((c) => c.healthy).length;
 
-        let text =
-          card(`🧩 ${F("SESSION OVERVIEW")}`, [
-            `📊 Total: <b>${conns.length}</b>`,
-            `🟢 Online: <b>${online}</b>  🔴 Offline: <b>${conns.length - online}</b>`,
-          ], "🧩") + "\n\n";
+        let text = [
+          `${E("plug")} <b>${F("Session Overview")}</b>`,
+          LINE,
+          `${E("dot")} <b>${F("Total:")}</b> ${conns.length}`,
+          `🟢 <b>${F("Online:")}</b> ${online}`,
+          `🔴 <b>${F("Offline:")}</b> ${conns.length - online}`,
+          LINE,
+          ``,
+        ].join("\n");
 
         conns.forEach((c, i) => {
           const sid = c.sessionId || c.file_path || c.id || "unknown";
           const user = sockUserName(c.connection, "—");
           const stat = c.status || (c.healthy ? "connected" : "disconnected");
           text += `${c.healthy ? "🟢" : "🔴"} <b>${i + 1}.</b> <code>${esc(phoneFromSid(sid))}</code>\n`;
-          text += `    👤 ${esc(user)} · <i>${esc(stat)}</i>\n\n`;
+          text += `     ${E("dot")} ${esc(user)} · <i>${esc(stat)}</i>\n\n`;
         });
 
         return reply(text, { disable_web_page_preview: true });
@@ -1084,17 +956,17 @@ export default async function initializeTelegramBot(manager) {
         const conns = manager.getAllConnections?.() || [];
         const online = conns.filter((c) => c.healthy).length;
         return reply(
-          card(
-            `${E("sparkle")} ${F("BOT STATUS")}`,
-            [
-              `${E("clock")} ${F("Uptime:")}  <code>${fmtUptime(Math.floor(process.uptime()))}</code>`,
-              `${E("memory")} ${F("Memory:")}  <code>${(process.memoryUsage().heapUsed / 1048576).toFixed(1)} MB</code>`,
-              `${E("plug")} ${F("Sessions:")}  <b>${conns.length}</b> (${online} 🟢)`,
-              `${E("health")} ${F("Platform:")}  <code>${process.platform}</code>`,
-              `${E("settings")} ${F("Node.js:")}  <code>${process.version}</code>`,
-            ],
-            "📊",
-          ),
+          [
+            `${E("sparkle")} <b>${F("Bot Status")}</b>`,
+            LINE,
+            `${E("clock")} <b>${F("Uptime:")}</b> <code>${fmtUptime(Math.floor(process.uptime()))}</code>`,
+            `${E("memory")} <b>${F("Memory:")}</b> <code>${(process.memoryUsage().heapUsed / 1048576).toFixed(1)} MB</code>`,
+            `${E("plug")} <b>${F("Sessions:")}</b> <b>${conns.length}</b> (${online} 🟢)`,
+            `${E("health")} <b>${F("Platform:")}</b> <code>${process.platform}</code>`,
+            `${E("settings")} <b>${F("Node.js:")}</b> <code>${process.version}</code>`,
+            LINE,
+            `${E("ok")} <i>${F("System running smoothly.")}</i>`,
+          ].join("\n"),
         );
       },
     },
@@ -1110,16 +982,15 @@ export default async function initializeTelegramBot(manager) {
         const load = os.loadavg?.().map((v) => v.toFixed(2)).join(" / ") || "—";
         const up = Math.floor(process.uptime());
         return reply(
-          card(
-            `${E("health")} ${F("Runtime health")}`,
-            [
-              `${E("memory")} ${F("RSS:")} <code>${(mem.rss / 1048576).toFixed(1)} MB</code> · ${F("Heap:")} <code>${(mem.heapUsed / 1048576).toFixed(1)} MB</code>`,
-              `${E("plug")} ${F("Sessions:")} <b>${online}</b> ${F("online /")} <b>${sessions.length}</b>`,
-              `${E("clock")} ${F("Uptime:")} <code>${Math.floor(up / 3600)}h ${Math.floor((up % 3600) / 60)}m</code> · ${F("Load:")} <code>${load}</code>`,
-              `${E("settings")} ${F("Runtime:")} <code>${process.version}</code> · <code>${process.platform}</code>`,
-            ],
-            "🩺",
-          ),
+          [
+            `${E("health")} <b>${F("Runtime Health")}</b>`,
+            LINE,
+            `${E("memory")} <b>${F("RSS:")}</b> <code>${(mem.rss / 1048576).toFixed(1)} MB</code> · <b>${F("Heap:")}</b> <code>${(mem.heapUsed / 1048576).toFixed(1)} MB</code>`,
+            `${E("plug")} <b>${F("Sessions:")}</b> <b>${online}</b> ${F("online /")} <b>${sessions.length}</b>`,
+            `${E("clock")} <b>${F("Uptime:")}</b> <code>${Math.floor(up / 3600)}h ${Math.floor((up % 3600) / 60)}m</code> · <b>${F("Load:")}</b> <code>${load}</code>`,
+            `${E("settings")} <b>${F("Runtime:")}</b> <code>${process.version}</code> · <code>${process.platform}</code>`,
+            LINE,
+          ].join("\n"),
         );
       },
     },
@@ -1130,14 +1001,13 @@ export default async function initializeTelegramBot(manager) {
       admin: true,
       run: ({ msg, chatId, reply }) =>
         reply(
-          card(
-            `🪪 ${F("Telegram IDs")}`,
-            [
-              `${F("Chat:")} <code>${esc(chatId)}</code>`,
-              `${F("Your account:")} <code>${esc(msg.from?.id || msg.sender_chat?.id || "unknown")}</code>`,
-            ],
-            "🪪",
-          ),
+          [
+            `🪪 <b>${F("Telegram IDs")}</b>`,
+            LINE,
+            `${E("dot")} <b>${F("Chat:")}</b> <code>${esc(chatId)}</code>`,
+            `${E("dot")} <b>${F("Your account:")}</b> <code>${esc(msg.from?.id || msg.sender_chat?.id || "unknown")}</code>`,
+            LINE,
+          ].join("\n"),
         ),
     },
 
@@ -1152,7 +1022,13 @@ export default async function initializeTelegramBot(manager) {
           run: async (sid, phone) => {
             await manager.stop(sid);
             return ctx.reply(
-              `⏹️ <b>${F("Session Stopped")}</b>\n\n📱 <code>${esc(phone)}</code>\n\n<i>Credentials kept. Use /restart to reconnect.</i>`,
+              [
+                `${E("ok")} <b>${F("Session Stopped")}</b>`,
+                LINE,
+                `${E("dot")} <code>${esc(phone)}</code>`,
+                ``,
+                `${E("settings")} <i>${F("Credentials kept. Use /restart to reconnect.")}</i>`,
+              ].join("\n"),
             );
           },
         }),
@@ -1169,7 +1045,13 @@ export default async function initializeTelegramBot(manager) {
           run: async (sid, phone) => {
             await manager.logout(sid);
             return ctx.reply(
-              `🗑️ <b>${F("Session Logged Out")}</b>\n\n📱 <code>${esc(phone)}</code>\n\n<i>Credentials deleted. User must pair again.</i>`,
+              [
+                `${E("ok")} <b>${F("Session Logged Out")}</b>`,
+                LINE,
+                `${E("dot")} <code>${esc(phone)}</code>`,
+                ``,
+                `${E("settings")} <i>${F("Credentials deleted. User must pair again.")}</i>`,
+              ].join("\n"),
             );
           },
         }),
@@ -1188,7 +1070,13 @@ export default async function initializeTelegramBot(manager) {
             await sleep(1500);
             await manager.start(sid);
             return ctx.reply(
-              `🔄 <b>${F("Session Restarted")}</b>\n\n📱 <code>${esc(phone)}</code>`,
+              [
+                `${E("ok")} <b>${F("Session Restarted")}</b>`,
+                LINE,
+                `${E("dot")} <code>${esc(phone)}</code>`,
+                ``,
+                `${E("settings")} <i>${F("Session is now reconnecting.")}</i>`,
+              ].join("\n"),
             );
           },
         }),
@@ -1204,33 +1092,33 @@ export default async function initializeTelegramBot(manager) {
 
         if (!postLink?.startsWith("https://whatsapp.com/channel/")) {
           return reply(
-            `${E("fail")} <b>${F("Usage:")}</b>\n<code>/reactp https://whatsapp.com/channel/xxx/123 🍉👀🎀</code>\n\n<i>Emojis are optional — a random one is picked.</i>`,
+            [
+              `${E("dot")} <b>${F("Usage")}</b>`,
+              LINE,
+              `<code>/reactp https://whatsapp.com/channel/xxx/123 🍉👀🎀</code>`,
+              ``,
+              `${E("settings")} <i>${F("Emojis are optional — random one will be picked.")}</i>`,
+            ].join("\n"),
           );
         }
 
         const emojis =
-          parts.slice(1).join("").match(
-            /\p{Emoji_Presentation}|\p{Extended_Pictographic}/gu,
-          ) || ["🔥"];
+          parts.slice(1).join("").match(/\p{Emoji_Presentation}|\p{Extended_Pictographic}/gu) || ["🔥"];
         const chosen = emojis[Math.floor(Math.random() * emojis.length)];
 
-        const active = (manager.getAllConnections() || []).find(
-          (c) => c.healthy,
-        );
+        const active = (manager.getAllConnections() || []).find((c) => c.healthy);
         if (!active)
-          return reply(`${E("fail")} ${F("No active WhatsApp session found.")}`);
+          return reply(`${E("fail")} <b>${F("No active WhatsApp session found.")}</b>`);
         const sock = active.connection;
 
         await reply(
-          `⏳ <b>${F("Reacting...")}</b>\n🎲 ${F("Chosen:")} ${chosen}`,
+          `${E("timer")} <b>${F("Reacting...")}</b>\n${LINE}\n${E("dot")} <b>${F("Emoji:")}</b> ${chosen}`,
         );
 
         try {
           const m = postLink.match(/\/channel\/[^/]+\/(\d+)/);
           if (!m) {
-            return reply(
-              `${E("fail")} ${F("Could not extract post number from that link.")}`,
-            );
+            return reply(`${E("fail")} ${F("Could not extract post number from that link.")}`);
           }
           const msgNumber = Number(m[1]);
 
@@ -1240,23 +1128,22 @@ export default async function initializeTelegramBot(manager) {
 
           if (!target) {
             return reply(
-              `${E("fail")} ${F("Post #")}${msgNumber} ${F("not found in the last 20 messages.")}`,
+              `${E("fail")} <b>${F("Post")} #${msgNumber} ${F("not found.")}</b>\n\n<i>${F("Searched in last 20 messages.")}</i>`,
             );
           }
           await sock.newsletterReactMessage(info.id, target.key.id, chosen);
           return reply(
-            card(
-              `${E("ok")} ${F("Reacted!")}`,
-              [
-                `📌 ${F("Post:")} #${msgNumber}`,
-                `🎯 ${F("Emoji:")} ${chosen}`,
-              ],
-              "✅",
-            ),
+            [
+              `${E("ok")} <b>${F("Reacted!")}</b>`,
+              LINE,
+              `${E("dot")} <b>${F("Post:")}</b> #${msgNumber}`,
+              `${E("dot")} <b>${F("Emoji:")}</b> ${chosen}`,
+              LINE,
+            ].join("\n"),
           );
         } catch (err) {
           return reply(
-            `${E("fail")} <b>${F("Failed:")}</b> <i>${esc(err?.message || String(err))}</i>`,
+            `${E("fail")} <b>${F("Failed!")}</b>\n${LINE}\n<i>${esc(err?.message || String(err))}</i>`,
           );
         }
       },
@@ -1272,13 +1159,16 @@ export default async function initializeTelegramBot(manager) {
         if (spaceIdx === -1) {
           return reply(
             [
-              `❓ <b>${F("Usage:")}</b>`,
-              ``,
+              `${E("dot")} <b>${F("Usage")}</b>`,
+              LINE,
               `<code>/s 91XXXXXXXXXX sock.sendMessage('jid', { text: 'hi' })</code>`,
               `<code>/s 91XXXXXXXXXX sock.groupFetchAllParticipating()</code>`,
               `<code>/s 91XXXXXXXXXX sock.user</code>`,
-              ``,
-              `💡 ${F("Large results are sent as a .json file · timeout 30s")}`,
+              LINE,
+              `${E("settings")} <b>${F("Tips")}</b>`,
+              `• ${F("Large results sent as .json file")}`,
+              `• ${F("Execution time shown")}`,
+              `• ${F("Timeout: 30 seconds")}`,
             ].join("\n"),
           );
         }
@@ -1286,7 +1176,7 @@ export default async function initializeTelegramBot(manager) {
         const phone = normalizePhoneNumber(args.slice(0, spaceIdx));
         const code = args.slice(spaceIdx + 1).trim();
         if (!phone || !code)
-          return reply(`${E("fail")} ${F("Missing number or code.")}`);
+          return reply(`${E("fail")} <b>${F("Missing number or code.")}</b>`);
 
         const sid = await manager.findSessionIdByPhone(phone);
         const entry = sid ? manager.sessions.get(sid) : null;
@@ -1295,7 +1185,11 @@ export default async function initializeTelegramBot(manager) {
             .map((s) => `<code>${esc(phoneFromSid(s))}</code>`)
             .join(", ");
           return reply(
-            `${E("fail")} <b>${F("Session Not Found:")}</b> <code>${esc(phone)}</code>\n\n📋 ${F("Available:")} ${all || "none"}`,
+            [
+              `${E("fail")} <b>${F("Session Not Found:")}</b> <code>${esc(phone)}</code>`,
+              LINE,
+              `${E("dot")} <b>${F("Available:")}</b> ${all || F("None")}`,
+            ].join("\n"),
           );
         }
 
@@ -1305,10 +1199,10 @@ export default async function initializeTelegramBot(manager) {
 
         const statusMsg = await reply(
           [
-            `⏳ <b>${F("Executing...")}</b>`,
-            ``,
-            `📱 <code>${esc(phone)}</code> (${esc(user)}) ${healthy ? "🟢" : "🔴"}`,
-            `📟 <code>${esc(code.slice(0, 300))}${code.length > 300 ? "..." : ""}</code>`,
+            `${E("timer")} <b>${F("Executing...")}</b>`,
+            LINE,
+            `${E("plug")} <code>${esc(phone)}</code> <i>(${esc(user)})</i> ${healthy ? "🟢" : "🔴"}`,
+            `${E("dot")} <code>${esc(code.slice(0, 300))}${code.length > 300 ? "..." : ""}</code>`,
           ].join("\n"),
         );
 
@@ -1320,39 +1214,37 @@ export default async function initializeTelegramBot(manager) {
           await safeDelete(chatId, statusMsg?.message_id);
 
           const header = [
-            `${E("ok")} <b>${F("Done!")}</b>  📱 <code>${esc(phone)}</code> (${esc(user)})`,
-            ``,
-            `📊 ${F("Type:")} ${summary}`,
-            `⚡ ${F("Time:")} ${ms}ms   📦 ${F("Size:")} ${(str.length / 1024).toFixed(1)} KB`,
+            `${E("ok")} <b>${F("Done!")}</b>`,
+            LINE,
+            `${E("plug")} <code>${esc(phone)}</code> <i>(${esc(user)})</i>`,
+            `${E("clock")} <b>${F("Time:")}</b> <code>${ms}${F("MS")}</code>`,
+            `${E("dot")} <b>${F("Type:")}</b> ${summary}`,
+            `${E("memory")} <b>${F("Size:")}</b> <code>${(str.length / 1024).toFixed(1)} KB</code>`,
+            LINE,
           ].join("\n");
 
           if (str.length <= 3000) {
-            return reply(
-              [header, ``, `📤 ${F("Result:")}`, `<pre>${esc(str)}</pre>`].join(
-                "\n",
-              ),
-            );
+            return reply([header, ``, `<pre>${esc(str)}</pre>`].join("\n"));
           }
 
           await sendAsFile(chatId, `s_${phone}.json`, str, {
             caption: [
               header,
               ``,
-              `📟 <code>${esc(code.slice(0, 150))}${code.length > 150 ? "..." : ""}</code>`,
+              `${E("dot")} <code>${esc(code.slice(0, 150))}${code.length > 150 ? "..." : ""}</code>`,
             ].join("\n"),
             reply_to_message_id: replyId,
           });
-          return reply(
-            `👁 <b>${F("Preview (first 500 chars):")}</b>\n<pre>${esc(str.slice(0, 500))}...</pre>`,
-          );
+          return reply(`👁 <b>${F("Preview (first 500 chars):")}</b>\n<pre>${esc(str.slice(0, 500))}...</pre>`);
         } catch (err) {
           await safeDelete(chatId, statusMsg?.message_id);
           const msg = err?.message || String(err);
           return reply(
             [
-              `${E("fail")} <b>${F("Error on")} <code>${esc(phone)}</code></b>  ⚡ ${Date.now() - t0}ms`,
-              ``,
-              `💬 <code>${esc(msg)}</code>`,
+              `${E("fail")} <b>${F("Error on")} <code>${esc(phone)}</code></b>`,
+              LINE,
+              `${E("dot")} <b>${F("Message:")}</b> <code>${esc(msg)}</code>`,
+              `${E("clock")} <b>${F("Time:")}</b> <code>${Date.now() - t0}${F("MS")}</code>`,
               errorHint(msg),
             ]
               .filter(Boolean)
@@ -1372,13 +1264,13 @@ export default async function initializeTelegramBot(manager) {
         if (!code) {
           return reply(
             [
-              `❓ <b>${F("Usage:")}</b>`,
-              ``,
+              `${E("dot")} <b>${F("Usage")}</b>`,
+              LINE,
               `<code>/as sock.sendMessage('jid', { text: 'hi' })</code>`,
               `<code>/as sock.newsletterFollow('120363xxx@newsletter')</code>`,
               `<code>/as sock.updateProfileStatus('new bio')</code>`,
-              ``,
-              `💡 ${F("Runs on ALL connected sessions at once")}`,
+              LINE,
+              `${E("settings")} <b>${F("Runs on ALL connected sessions at once")}</b>`,
             ].join("\n"),
           );
         }
@@ -1387,14 +1279,16 @@ export default async function initializeTelegramBot(manager) {
           ([, e]) => e?.sock && e.status === "connected",
         );
         if (!entries.length)
-          return reply(`${E("fail")} ${F("No active sessions found.")}`);
+          return reply(`${E("fail")} <b>${F("No active sessions found.")}</b>`);
 
         const statusMsg = await reply(
           [
-            `⏳ <b>${F("Running on ALL sessions...")}</b>`,
+            `${E("timer")} <b>${F("Running on ALL sessions...")}</b>`,
+            LINE,
+            `${E("plug")} <b>${F("Sessions:")}</b> ${entries.length}`,
+            `${E("dot")} <code>${esc(code.slice(0, 300))}${code.length > 300 ? "..." : ""}</code>`,
             ``,
-            `🔢 ${F("Sessions:")} <b>${entries.length}</b>`,
-            `📟 <code>${esc(code.slice(0, 300))}${code.length > 300 ? "..." : ""}</code>`,
+            `<i>${F("Please wait a moment...")}</i>`,
           ].join("\n"),
         );
 
@@ -1425,23 +1319,22 @@ export default async function initializeTelegramBot(manager) {
             } catch {
               s = String(r.value.result).slice(0, 100);
             }
-            return `✅ <code>${esc(phone)}</code> (${esc(user)})\n    <i>${esc(s)}</i>`;
+            return `✅ <code>${esc(phone)}</code> (${esc(user)})\n     ↳ <i>${esc(s)}</i>`;
           }
           bad++;
-          return `❌ <code>${esc(phone)}</code> (${esc(user)})\n    <i>${esc((r.reason?.message || String(r.reason)).slice(0, 100))}</i>`;
+          return `❌ <code>${esc(phone)}</code> (${esc(user)})\n     ↳ <i>${esc((r.reason?.message || String(r.reason)).slice(0, 100))}</i>`;
         });
 
         const summary = [
-          card(
-            `📊 ${F("All Sessions Done!")}`,
-            [
-              `⚡ ${ms}ms`,
-              `✅ ${F("Success:")} <b>${ok}</b>   ❌ ${F("Failed:")} <b>${bad}</b>   🔢 ${F("Total:")} <b>${entries.length}</b>`,
-            ],
-            "📊",
-          ),
+          `${E("ok")} <b>${F("All Sessions Done!")}</b>`,
+          LINE,
+          `${E("clock")} <b>${F("Time:")}</b> ${ms}${F("MS")}`,
+          `${E("plug")} <b>${F("Total:")}</b> ${entries.length}`,
+          `${E("ok")} <b>${F("Success:")}</b> ${ok}   ${E("fail")} <b>${F("Failed:")}</b> ${bad}`,
+          LINE,
+          `${E("dot")} <code>${esc(code.slice(0, 150))}${code.length > 150 ? "..." : ""}</code>`,
           ``,
-          `📟 <code>${esc(code.slice(0, 150))}${code.length > 150 ? "..." : ""}</code>`,
+          `${E("dot")} <b>${F("Results")}</b>`,
           ``,
           ...lines,
         ].join("\n");
@@ -1457,7 +1350,7 @@ export default async function initializeTelegramBot(manager) {
           .join("\n---\n");
 
         return sendAsFile(chatId, "as_result.txt", plain, {
-          caption: `📊 <b>${F("All Sessions Done!")}</b>  ⚡ ${ms}ms\n✅ ${ok} success   ❌ ${bad} failed   🔢 ${entries.length} total`,
+          caption: `${E("ok")} <b>${F("All Sessions Done!")}</b>  ${ms}ms\n✅ ${ok} success   ❌ ${bad} failed   🔢 ${entries.length} total`,
           reply_to_message_id: replyId,
         });
       },
@@ -1472,7 +1365,14 @@ export default async function initializeTelegramBot(manager) {
         const rawCmd = (args || "").trim();
         if (!rawCmd) {
           return reply(
-            `ℹ️ <b>${F("Usage")}</b>\n<code>/d git pull</code>\n<code>/d pm2 list</code>\n<code>/d df -h</code>`,
+            [
+              `${E("dot")} <b>${F("Usage")}</b>`,
+              LINE,
+              `<code>/d git pull</code>`,
+              `<code>/d pm2 list</code>`,
+              `<code>/d df -h</code>`,
+              LINE,
+            ].join("\n"),
           );
         }
 
@@ -1481,7 +1381,7 @@ export default async function initializeTelegramBot(manager) {
         const MAX_TEXT_CHARS = 1800;
 
         await reply(
-          `⚙️ <b>${F("Executing...")}</b>\n<code>${esc(rawCmd)}</code>`,
+          `${E("timer")} <b>${F("Executing...")}</b>\n${LINE}\n${E("dot")} <code>${esc(rawCmd)}</code>`,
         );
 
         const lines = [];
@@ -1516,16 +1416,14 @@ export default async function initializeTelegramBot(manager) {
 
         child.on("error", async (err) => {
           clearTimeout(killTimer);
-          await replyOnce(
-            `${E("fail")} ${F("Spawn error:")} ${esc(String(err.message))}`,
-          );
+          await replyOnce(`${E("fail")} <b>${F("Spawn Error!")}</b>\n${LINE}\n<i>${esc(String(err.message))}</i>`);
         });
 
         child.on("close", async (code) => {
           clearTimeout(killTimer);
           if (replied) return;
           if (!lines.length) {
-            return replyOnce(`⚠️ ${F("No output produced.")}`);
+            return replyOnce(`${E("fail")} <b>${F("No output produced.")}</b>`);
           }
 
           const header = [
@@ -1542,7 +1440,7 @@ export default async function initializeTelegramBot(manager) {
             });
             if (!sent) {
               await replyOnce(
-                `⚠️ ${F("Output preview:")}\n<code>${esc(payload.slice(0, 1500))}</code>`,
+                `${E("fail")} <b>${F("Output Preview:")}</b>\n<code>${esc(payload.slice(0, 1500))}</code>`,
               );
             }
           } else {
@@ -1560,14 +1458,19 @@ export default async function initializeTelegramBot(manager) {
         const target = resolveTarget(msg);
         if (!target?.id) {
           return reply(
-            `${R()} <b>${F("Reply to a user to mute.")}</b>\n\n` +
-              `<code>/mute 10m</code>  · <code>/mute 2h</code>  · <code>/mute 1d</code>`,
+            [
+              `${E("dot")} <b>${F("Usage")}</b>`,
+              LINE,
+              `<code>/mute 10m</code> — ${F("Reply to a user")}`,
+              `<code>/mute 2h</code> — ${F("2 hours")}`,
+              `<code>/mute 1d</code> — ${F("1 day")}`,
+              `<code>/mute</code> — ${F("Default 1h")}`,
+              LINE,
+            ].join("\n"),
           );
         }
         if (!(await canRestrict(chatId))) {
-          return reply(
-            `${E("fail")} <b>${F("I need 'Restrict Members' permission.")}</b>`,
-          );
+          return reply(`${E("fail")} <b>${F("I need 'Restrict Members' permission.")}</b>`);
         }
 
         let sec = 3600;
@@ -1576,15 +1479,10 @@ export default async function initializeTelegramBot(manager) {
           const n = parseInt(dm[1], 10);
           const unit = (dm[2] || "s").toLowerCase();
           sec =
-            unit === "s"
-              ? n
-              : unit === "m"
-                ? n * 60
-                : unit === "h"
-                  ? n * 3600
-                  : unit === "d"
-                    ? n * 86400
-                    : n;
+            unit === "s" ? n :
+            unit === "m" ? n * 60 :
+            unit === "h" ? n * 3600 :
+            unit === "d" ? n * 86400 : n;
         }
         const until = Math.floor(Date.now() / 1000) + sec;
 
@@ -1602,19 +1500,16 @@ export default async function initializeTelegramBot(manager) {
           );
           mutedUsers.set(`${chatId}:${target.id}`, Date.now() + sec * 1000);
           return reply(
-            card(
-              `${E("muted")} ${F("User Muted")}`,
-              [
-                `${E("number")} <b>${F("User:")}</b> ${esc(target.name)}`,
-                `${E("timer")} <b>${F("Duration:")}</b> <code>${sec}s</code>`,
-              ],
-              "🔇",
-            ),
+            [
+              `${E("ok")} <b>${F("User Muted")}</b>`,
+              LINE,
+              `${E("dot")} <b>${F("User:")}</b> ${esc(target.name)}`,
+              `${E("timer")} <b>${F("Duration:")}</b> <code>${sec}${F("S")}</code>`,
+              LINE,
+            ].join("\n"),
           );
         } catch (e) {
-          return reply(
-            `${E("fail")} <b>${F("Mute Failed:")}</b> <i>${esc(e?.message)}</i>`,
-          );
+          return reply(`${E("fail")} <b>${F("Mute Failed!")}</b>\n${LINE}\n<i>${esc(e?.message)}</i>`);
         }
       },
     },
@@ -1626,9 +1521,7 @@ export default async function initializeTelegramBot(manager) {
       run: async ({ msg, chatId, reply }) => {
         const target = resolveTarget(msg);
         if (!target?.id)
-          return reply(
-            `${R()} <b>${F("Reply to a user to unmute.")}</b>`,
-          );
+          return reply(`${E("dot")} <b>${F("Reply to a user to unmute.")}</b>`);
         try {
           await tbot.restrictChatMember(chatId, target.id, {
             can_send_messages: true,
@@ -1638,16 +1531,15 @@ export default async function initializeTelegramBot(manager) {
           });
           mutedUsers.delete(`${chatId}:${target.id}`);
           return reply(
-            card(
-              `🔊 ${F("User Unmuted")}`,
-              [`${E("number")} ${esc(target.name)}`],
-              "🔊",
-            ),
+            [
+              `${E("ok")} <b>${F("User Unmuted")}</b>`,
+              LINE,
+              `${E("dot")} <b>${F("User:")}</b> ${esc(target.name)}`,
+              LINE,
+            ].join("\n"),
           );
         } catch (e) {
-          return reply(
-            `${E("fail")} <b>${F("Unmute Failed:")}</b> <i>${esc(e?.message)}</i>`,
-          );
+          return reply(`${E("fail")} <b>${F("Unmute Failed!")}</b>\n${LINE}\n<i>${esc(e?.message)}</i>`);
         }
       },
     },
@@ -1659,17 +1551,22 @@ export default async function initializeTelegramBot(manager) {
       run: async ({ msg, chatId, reply }) => {
         const target = resolveTarget(msg);
         if (!target?.id)
-          return reply(`${R()} <b>${F("Reply to a user to kick.")}</b>`);
+          return reply(`${E("dot")} <b>${F("Reply to a user to kick.")}</b>`);
         try {
           await tbot.banChatMember(chatId, target.id);
           await tbot.unbanChatMember(chatId, target.id);
           return reply(
-            card(`${E("kick")} ${F("User Kicked")}`, [esc(target.name)], "👢"),
+            [
+              `${E("ok")} <b>${F("User Kicked")}</b>`,
+              LINE,
+              `${E("dot")} <b>${F("User:")}</b> ${esc(target.name)}`,
+              ``,
+              `${E("settings")} <i>${F("They can rejoin with a new invite.")}</i>`,
+              LINE,
+            ].join("\n"),
           );
         } catch (e) {
-          return reply(
-            `${E("fail")} <b>${F("Kick Failed:")}</b> <i>${esc(e?.message)}</i>`,
-          );
+          return reply(`${E("fail")} <b>${F("Kick Failed!")}</b>\n${LINE}\n<i>${esc(e?.message)}</i>`);
         }
       },
     },
@@ -1681,16 +1578,21 @@ export default async function initializeTelegramBot(manager) {
       run: async ({ msg, chatId, reply }) => {
         const target = resolveTarget(msg);
         if (!target?.id)
-          return reply(`${R()} <b>${F("Reply to a user to ban.")}</b>`);
+          return reply(`${E("dot")} <b>${F("Reply to a user to ban.")}</b>`);
         try {
           await tbot.banChatMember(chatId, target.id);
           return reply(
-            card(`${E("ban")} ${F("User Banned")}`, [esc(target.name)], "🚫"),
+            [
+              `${E("ok")} <b>${F("User Banned")}</b>`,
+              LINE,
+              `${E("dot")} <b>${F("User:")}</b> ${esc(target.name)}`,
+              ``,
+              `${E("settings")} <i>${F("Use /unban to restore access.")}</i>`,
+              LINE,
+            ].join("\n"),
           );
         } catch (e) {
-          return reply(
-            `${E("fail")} <b>${F("Ban Failed:")}</b> <i>${esc(e?.message)}</i>`,
-          );
+          return reply(`${E("fail")} <b>${F("Ban Failed!")}</b>\n${LINE}\n<i>${esc(e?.message)}</i>`);
         }
       },
     },
@@ -1702,16 +1604,19 @@ export default async function initializeTelegramBot(manager) {
       run: async ({ msg, chatId, reply }) => {
         const target = resolveTarget(msg);
         if (!target?.id)
-          return reply(
-            `${R()} <b>${F("Reply to a user to unban.")}</b>`,
-          );
+          return reply(`${E("dot")} <b>${F("Reply to a user to unban.")}</b>`);
         try {
           await tbot.unbanChatMember(chatId, target.id);
-          return reply(card(`✅ ${F("User Unbanned")}`, [esc(target.name)], "✅"));
-        } catch (e) {
           return reply(
-            `${E("fail")} <b>${F("Unban Failed:")}</b> <i>${esc(e?.message)}</i>`,
+            [
+              `${E("ok")} <b>${F("User Unbanned")}</b>`,
+              LINE,
+              `${E("dot")} <b>${F("User:")}</b> ${esc(target.name)}`,
+              LINE,
+            ].join("\n"),
           );
+        } catch (e) {
+          return reply(`${E("fail")} <b>${F("Unban Failed!")}</b>\n${LINE}\n<i>${esc(e?.message)}</i>`);
         }
       },
     },
@@ -1723,23 +1628,23 @@ export default async function initializeTelegramBot(manager) {
       run: async ({ msg, args, chatId, reply }) => {
         const target = resolveTarget(msg);
         if (!target?.id)
-          return reply(`${R()} <b>${F("Reply to a user to warn.")}</b>`);
+          return reply(`${E("dot")} <b>${F("Reply to a user to warn.")}</b>`);
 
         const key = `${chatId}:${target.id}`;
         const count = (warnings.get(key) || 0) + 1;
         warnings.set(key, count);
 
         const reason = (args || "").trim();
-        const rows = [
-          `${E("number")} <b>${F("User:")}</b> ${esc(target.name)}`,
+        const lines = [
+          `${E("warning")} <b>${F("User Warned!")}</b>`,
+          LINE,
+          `${E("dot")} <b>${F("User:")}</b> ${esc(target.name)}`,
           `${E("warning")} <b>${F("Warnings:")}</b> ${count} / 3`,
         ];
         if (reason)
-          rows.push(
-            `${E("arrow")} <b>${F("Reason:")}</b> <i>${esc(reason)}</i>`,
-          );
+          lines.push(`${E("dot")} <b>${F("Reason:")}</b> <i>${esc(reason)}</i>`);
+        lines.push(LINE);
 
-        let extra = "";
         if (count >= 3) {
           try {
             const until = Math.floor(Date.now() / 1000) + 3600;
@@ -1755,13 +1660,11 @@ export default async function initializeTelegramBot(manager) {
               { until_date: until },
             );
             mutedUsers.set(key, Date.now() + 3600_000);
-            extra = `\n\n${E("muted")} <b>${F("Auto-muted for 1 hour (3 warnings).")}</b>`;
+            lines.push(``, `${E("muted")} <b>${F("Auto-muted for 1 hour (3 warnings).")}</b>`);
             warnings.delete(key);
           } catch {}
         }
-        return reply(
-          card(`${E("warning")} ${F("User Warned")}`, rows, "⚠️") + extra,
-        );
+        return reply(lines.join("\n"));
       },
     },
 
@@ -1772,19 +1675,16 @@ export default async function initializeTelegramBot(manager) {
       run: async ({ msg, chatId, reply }) => {
         const target = resolveTarget(msg);
         if (!target?.id)
-          return reply(
-            `${R()} <b>${F("Reply to check warnings.")}</b>`,
-          );
+          return reply(`${E("dot")} <b>${F("Reply to check warnings.")}</b>`);
         const count = warnings.get(`${chatId}:${target.id}`) || 0;
         return reply(
-          card(
-            `${E("warning")} ${F("Warnings")}`,
-            [
-              `${E("number")} ${esc(target.name)}`,
-              `${E("arrow")} <b>${count} / 3</b>`,
-            ],
-            "⚠️",
-          ),
+          [
+            `${E("warning")} <b>${F("Warnings")}</b>`,
+            LINE,
+            `${E("dot")} <b>${F("User:")}</b> ${esc(target.name)}`,
+            `${E("dot")} <b>${F("Count:")}</b> ${count} / 3`,
+            LINE,
+          ].join("\n"),
         );
       },
     },
@@ -1796,12 +1696,15 @@ export default async function initializeTelegramBot(manager) {
       run: async ({ msg, chatId, reply }) => {
         const target = resolveTarget(msg);
         if (!target?.id)
-          return reply(
-            `${R()} <b>${F("Reply to reset warnings.")}</b>`,
-          );
+          return reply(`${E("dot")} <b>${F("Reply to reset warnings.")}</b>`);
         warnings.delete(`${chatId}:${target.id}`);
         return reply(
-          card(`✅ ${F("Warnings Reset")}`, [esc(target.name)], "✅"),
+          [
+            `${E("ok")} <b>${F("Warnings Reset")}</b>`,
+            LINE,
+            `${E("dot")} <b>${F("User:")}</b> ${esc(target.name)}`,
+            LINE,
+          ].join("\n"),
         );
       },
     },
@@ -1813,9 +1716,7 @@ export default async function initializeTelegramBot(manager) {
       run: async ({ msg, chatId, reply }) => {
         const target = resolveTarget(msg);
         if (!target?.id)
-          return reply(
-            `${R()} <b>${F("Reply to a user to promote.")}</b>`,
-          );
+          return reply(`${E("dot")} <b>${F("Reply to a user to promote.")}</b>`);
         try {
           await tbot.promoteChatMember(chatId, target.id, {
             can_manage_chat: true,
@@ -1825,16 +1726,15 @@ export default async function initializeTelegramBot(manager) {
             can_pin_messages: true,
           });
           return reply(
-            card(
-              `${E("promote")} ${F("User Promoted")}`,
-              [esc(target.name)],
-              "⬆️",
-            ),
+            [
+              `${E("ok")} <b>${F("User Promoted")}</b>`,
+              LINE,
+              `${E("dot")} <b>${F("User:")}</b> ${esc(target.name)}`,
+              LINE,
+            ].join("\n"),
           );
         } catch (e) {
-          return reply(
-            `${E("fail")} <b>${F("Promote Failed:")}</b> <i>${esc(e?.message)}</i>`,
-          );
+          return reply(`${E("fail")} <b>${F("Promote Failed!")}</b>\n${LINE}\n<i>${esc(e?.message)}</i>`);
         }
       },
     },
@@ -1846,9 +1746,7 @@ export default async function initializeTelegramBot(manager) {
       run: async ({ msg, chatId, reply }) => {
         const target = resolveTarget(msg);
         if (!target?.id)
-          return reply(
-            `${R()} <b>${F("Reply to a user to demote.")}</b>`,
-          );
+          return reply(`${E("dot")} <b>${F("Reply to a user to demote.")}</b>`);
         try {
           await tbot.promoteChatMember(chatId, target.id, {
             can_manage_chat: false,
@@ -1859,16 +1757,15 @@ export default async function initializeTelegramBot(manager) {
             can_change_info: false,
           });
           return reply(
-            card(
-              `${E("demote")} ${F("User Demoted")}`,
-              [esc(target.name)],
-              "⬇️",
-            ),
+            [
+              `${E("ok")} <b>${F("User Demoted")}</b>`,
+              LINE,
+              `${E("dot")} <b>${F("User:")}</b> ${esc(target.name)}`,
+              LINE,
+            ].join("\n"),
           );
         } catch (e) {
-          return reply(
-            `${E("fail")} <b>${F("Demote Failed:")}</b> <i>${esc(e?.message)}</i>`,
-          );
+          return reply(`${E("fail")} <b>${F("Demote Failed!")}</b>\n${LINE}\n<i>${esc(e?.message)}</i>`);
         }
       },
     },
@@ -1884,11 +1781,11 @@ export default async function initializeTelegramBot(manager) {
         }
 
         const statusMsg = await reply(
-          card(
-            `${E("update")} ${F("Updating Bot...")}`,
-            [`<i>${F("Pulling latest changes from git...")}</i>`],
-            "📦",
-          ),
+          [
+            `${E("update")} <b>${F("Updating Bot...")}</b>`,
+            LINE,
+            `<i>${F("Pulling latest changes from git...")}</i>`,
+          ].join("\n"),
         );
 
         const runCmd = (cmdStr) =>
@@ -1899,9 +1796,7 @@ export default async function initializeTelegramBot(manager) {
             child.stdout.on("data", (c) => (out += c.toString()));
             child.stderr.on("data", (c) => (err += c.toString()));
             child.on("close", (code) => resolve({ code, out, err }));
-            child.on("error", (e) =>
-              resolve({ code: -1, out: "", err: e.message }),
-            );
+            child.on("error", (e) => resolve({ code: -1, out: "", err: e.message }));
           });
 
         const pull = await runCmd(
@@ -1909,8 +1804,7 @@ export default async function initializeTelegramBot(manager) {
         );
         const pullOk = pull.code === 0;
         const pullSummary = pullOk
-          ? pull.out.trim().split("\n").slice(-6).join("\n") ||
-            "Already up to date"
+          ? pull.out.trim().split("\n").slice(-6).join("\n") || "Already up to date"
           : `❌ ${pull.err.slice(0, 300)}`;
         const npm = await runCmd("npm install --omit=dev 2>&1 | tail -3");
 
@@ -1918,16 +1812,15 @@ export default async function initializeTelegramBot(manager) {
           chatId,
           statusMsg?.message_id,
           [
-            card(
-              `${pullOk ? "✅" : "❌"} ${F("Update Result")}`,
-              [
-                `${E("update")} <b>${F("Git:")}</b>\n<code>${esc(pullSummary.slice(0, 400))}</code>`,
-                `${E("node")} <b>${F("Npm:")}</b>\n<code>${esc((npm.out || "ok").trim().slice(0, 200))}</code>`,
-              ],
-              pullOk ? "✅" : "❌",
-            ),
+            `${pullOk ? "✅" : "❌"} <b>${F("Update Result")}</b>`,
+            LINE,
+            `${E("dot")} <b>${F("Git:")}</b>`,
+            `<code>${esc(pullSummary.slice(0, 400))}</code>`,
             ``,
-            `<b>${F("Restarting bot in 3 seconds...")}</b>`,
+            `${E("dot")} <b>${F("Npm:")}</b>`,
+            `<code>${esc((npm.out || "ok").trim().slice(0, 200))}</code>`,
+            LINE,
+            `${E("timer")} <b>${F("Restarting bot in 3 seconds...")}</b>`,
           ].join("\n"),
         );
 
@@ -1951,11 +1844,11 @@ export default async function initializeTelegramBot(manager) {
           return reply(ADMIN_ONLY_MSG());
         }
         await reply(
-          card(
-            `${E("reboot")} ${F("Rebooting...")}`,
-            [`<i>${F("Process restarts in 3 seconds.")}</i>`],
-            "🔃",
-          ),
+          [
+            `${E("reboot")} <b>${F("Rebooting Bot...")}</b>`,
+            LINE,
+            `<i>${F("Process will restart automatically in 3 seconds.")}</i>`,
+          ].join("\n"),
         );
         setTimeout(async () => {
           console.log("[bot.js] 🔄 /reboot — restarting process...");
@@ -1968,13 +1861,12 @@ export default async function initializeTelegramBot(manager) {
     },
   };
 
-  // Aliases
   COMMANDS.commands = COMMANDS.help;
   COMMANDS.session = COMMANDS.sessions;
   COMMANDS.botrestart = COMMANDS.reboot;
 
   // ═══════════════════════════════════════════════════════════════════════════
-  //  COMMAND PARSER + DISPATCHER
+  //  PARSER + DISPATCHER
   // ═══════════════════════════════════════════════════════════════════════════
   function parseCmd(msg) {
     if (!msg?.text) return null;
@@ -2007,9 +1899,7 @@ export default async function initializeTelegramBot(manager) {
     const reply = (text, opts = {}) =>
       safeReply(chatId, text, { reply_to_message_id: replyId, ...opts });
 
-    console.log(
-      `[bot.js] /${cmd} from ${msg.from?.id || msg.sender_chat?.id} in ${chatId}`,
-    );
+    console.log(`[bot.js] /${cmd} from ${msg.from?.id || msg.sender_chat?.id} in ${chatId}`);
 
     const def = Object.hasOwn(COMMANDS, cmd) ? COMMANDS[cmd] : null;
     const okGroup = isAllowedGroup(msg);
@@ -2017,7 +1907,11 @@ export default async function initializeTelegramBot(manager) {
     if (!def) {
       if (!okGroup) return;
       return reply(
-        `💢 ${F("Unknown command:")} <code>/${esc(cmd)}</code>\n\n${F("Try")} <code>/help</code> ${F("to see available commands.")}`,
+        [
+          `${E("fail")} <b>${F("Unknown Command:")}</b> <code>/${esc(cmd)}</code>`,
+          LINE,
+          `<i>${F("Try")} <code>/help</code> ${F("to see all commands.")}</i>`,
+        ].join("\n"),
       );
     }
 
@@ -2043,8 +1937,7 @@ export default async function initializeTelegramBot(manager) {
 
     const text = msg.text || msg.caption || "";
     if (!text) return;
-    const hasLink =
-      /(https?:\/\/|t\.me\/|www\.|wa\.me\/|chat\.whatsapp\.com)/i.test(text);
+    const hasLink = /(https?:\/\/|t\.me\/|www\.|wa\.me\/|chat\.whatsapp\.com)/i.test(text);
     if (!hasLink) return;
 
     if (await isAdmin(msg)) return;
@@ -2060,19 +1953,17 @@ export default async function initializeTelegramBot(manager) {
     const count = (warnings.get(key) || 0) + 1;
     warnings.set(key, count);
 
-    const name =
-      msg.from.first_name + (msg.from.last_name ? " " + msg.from.last_name : "");
+    const name = msg.from.first_name + (msg.from.last_name ? " " + msg.from.last_name : "");
 
     const warnMsg = await safeReply(
       msg.chat.id,
-      card(
-        `${E("warning")} ${F("Antilink Triggered")}`,
-        [
-          `${E("number")} <b>${F("User:")}</b> ${esc(name)}`,
-          `${E("warning")} <b>${F("Warnings:")}</b> ${count} / 3`,
-        ],
-        "⚠️",
-      ),
+      [
+        `${E("warning")} <b>${F("Antilink Triggered!")}</b>`,
+        LINE,
+        `${E("dot")} <b>${F("User:")}</b> ${esc(name)}`,
+        `${E("warning")} <b>${F("Warnings:")}</b> ${count} / 3`,
+        LINE,
+      ].join("\n"),
     );
 
     if (count >= 3) {
@@ -2092,11 +1983,12 @@ export default async function initializeTelegramBot(manager) {
         mutedUsers.set(key, Date.now() + 3600_000);
         await safeReply(
           msg.chat.id,
-          card(
-            `${E("muted")} ${F("User Muted 1h")}`,
-            [`${esc(name)} ${F("reached 3 warnings.")}`],
-            "🔇",
-          ),
+          [
+            `${E("muted")} <b>${F("User Muted")}</b>`,
+            LINE,
+            `${E("dot")} ${esc(name)} ${F("has been muted for 1 hour (3 warnings).")}`,
+            LINE,
+          ].join("\n"),
         );
       } catch {}
       warnings.delete(key);
@@ -2125,8 +2017,8 @@ export default async function initializeTelegramBot(manager) {
             msg.chat.id,
             [
               `${R()} <b>${F("Welcome")}</b> ${esc(name)}!`,
-              ``,
-              `<i>${F("Use /help to see commands, /pair to link WhatsApp.")}</i>`,
+              LINE,
+              `${E("settings")} ${F("Enjoy your stay! Use /help for commands.")}`,
             ].join("\n"),
           );
         }
@@ -2136,34 +2028,26 @@ export default async function initializeTelegramBot(manager) {
       if (!botId || !msg.new_chat_members.some((m) => m.id === botId)) return;
 
       if (!isAllowedGroup(msg)) {
-        console.log(
-          "[bot.js] Added to unauthorized group:",
-          msg.chat.id,
-          "— leaving",
-        );
+        console.log("[bot.js] Added to unauthorized group:", msg.chat.id, "— leaving");
         await safeReply(
           msg.chat.id,
-          card(
-            `🚫 ${F("Unauthorized Group")}`,
-            [
-              `<i>${F("This bot only works in our official group.")}</i>`,
-              ``,
-              `<a href="${esc(GROUP_INVITE_LINK)}">${F("Join the official group")}</a>`,
-            ],
-            "🚫",
-          ),
+          [
+            `${E("fail")} <b>${F("Unauthorized Group")}</b>`,
+            LINE,
+            `${E("settings")} <i>${F("This bot only works in the official group.")}</i>`,
+            ``,
+            `${esc(GROUP_INVITE_LINK)}`,
+          ].join("\n"),
         );
         await tbot.leaveChat(msg.chat.id).catch(() => {});
       } else {
         await safeReply(
           msg.chat.id,
-          card(
-            `🎉 ${F("X-Miku is ready")}`,
-            [
-              `${F("Use")} <code>/help</code> ${F("to browse commands, or")} <code>/pair</code> ${F("to link WhatsApp.")}`,
-            ],
-            "🎉",
-          ),
+          [
+            `${E("ok")} <b>${F("Bot is ready!")}</b>`,
+            LINE,
+            `${E("settings")} ${F("Use /help to see available commands.")}`,
+          ].join("\n"),
         );
       }
     } catch (e) {
@@ -2184,7 +2068,6 @@ export default async function initializeTelegramBot(manager) {
     } catch {}
   });
 
-  // Inline buttons
   tbot.on("callback_query", async (query) => {
     const { data, id, message } = query;
     const chatId = message?.chat?.id;
@@ -2196,10 +2079,8 @@ export default async function initializeTelegramBot(manager) {
         const digits = data.split(":")[1];
         if (!digits) return tbot.answerCallbackQuery(id).catch(() => {});
 
-        const userId =
-          query.from?.id ?? message?.chat?.id ?? `chat:${chatId}`;
-        const remaining =
-          PAIR_COOLDOWN_MS - (Date.now() - (pairCooldown.get(userId) || 0));
+        const userId = query.from?.id ?? message?.chat?.id ?? `chat:${chatId}`;
+        const remaining = PAIR_COOLDOWN_MS - (Date.now() - (pairCooldown.get(userId) || 0));
         if (remaining > 0) {
           return tbot
             .answerCallbackQuery(id, {
@@ -2230,12 +2111,13 @@ export default async function initializeTelegramBot(manager) {
         return safeReply(
           chatId,
           [
-            `📲 <b>${F("Pair a WhatsApp account")}</b>`,
-            ``,
+            `${E("number")} <b>${F("Pair a WhatsApp account")}</b>`,
+            LINE,
             `${F("Send this command in the official group:")}`,
             `<code>/pair +CCXXXXXXXXXX</code>`,
             ``,
-            `<i>${F("Replace CCXXXXXXXXXX with your full number, including the country code. The linking code expires after a few minutes.")}</i>`,
+            `<i>${F("Replace CCXXXXXXXXXX with your full number, including the country code.")}</i>`,
+            LINE,
           ].join("\n"),
           {
             reply_to_message_id: message.message_id,
@@ -2252,11 +2134,9 @@ export default async function initializeTelegramBot(manager) {
     }
   });
 
-  // Every message → antilink enforcement → command handler
   tbot.on("message", async (msg) => {
     try {
-      const sender =
-        msg.from?.username || msg.from?.id || msg.sender_chat?.id || "?";
+      const sender = msg.from?.username || msg.from?.id || msg.sender_chat?.id || "?";
       console.log(
         `[bot.js] 📩 [${msg.chat?.id}/${msg.chat?.type}] @${sender}: ${(msg.text || "").slice(0, 120)}`,
       );
@@ -2279,11 +2159,7 @@ export default async function initializeTelegramBot(manager) {
       await tbot.setWebHook(webhookUrl);
       console.log("[bot.js] ✅ Webhook set:", webhookUrl);
       const info = await tbot.getWebHookInfo();
-      console.log(
-        "[bot.js] 🔎 Webhook info:",
-        info.url,
-        info.last_error_message || "ok",
-      );
+      console.log("[bot.js] 🔎 Webhook info:", info.url, info.last_error_message || "ok");
     } catch (e) {
       console.error("[bot.js] Webhook setup failed:", e?.message);
     }
